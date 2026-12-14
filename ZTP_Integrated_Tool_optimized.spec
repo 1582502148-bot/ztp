@@ -60,6 +60,8 @@ a = Analysis(
         'netconf_client',
         'ztp_recall',
         'auto_recall',
+        # 在线更新（v1.0.0 起）：查询 GitHub Releases + 下载 + 替换重启
+        'updater',
         'paramiko',
         # 网卡枚举（psutil）：替代 socket.getaddrinfo，能识别所有物理/虚拟网卡
         'psutil',
@@ -161,6 +163,8 @@ exe = EXE(
     runtime_tmpdir=None,
     console=False,
     icon=r'e:\ZTP2\tftp_root\assets\ztp_tiger.ico',  # 老虎图标
+    # exe 文件属性版本信息（右键属性可见 1.0.0），与 ztp_integrated_tool.APP_VERSION 同步维护
+    version=r'e:\ZTP2\tftp_root\version_info.txt',
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,
