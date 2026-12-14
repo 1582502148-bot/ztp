@@ -26,6 +26,12 @@ import re
 import sys
 import ctypes
 
+# ---- 版本单一事实来源 ----
+# 侧边栏版本入口 / 关于框 / 更新检查 / 打包版本资源都读这里：以后发版只改这一行。
+APP_VERSION = "1.0.0"
+# GitHub 仓库（更新检查走 api.github.com/repos/<owner>/<repo>/releases/latest）
+APP_REPO = "1582502148-bot/ztp"
+
 # 设备侧 TFTP 下载配置文件用的子目录名（固定值，与 ztp_script_integration.py:125 的 CONFIG_DIR 常量一致）。
 # 重要：设备脚本生成时此值必须是「相对子目录名」，不能用 self.config_dir_var——
 # 后者是 GUI 用户级"配置目录"输入框的绝对路径（如 E:\ZTP2\tftp_root\dist\配置文件），
@@ -65,6 +71,12 @@ try:
     import auto_recall
 except Exception:
     auto_recall = None
+
+# 在线更新模块（独立文件，纯 urllib，无第三方依赖；缺失时仅「检查更新」不可用，不影响其它功能）
+try:
+    import updater
+except Exception:
+    updater = None
 
 # 统一配色（虎橙收敛版：中性灰基底 + 虎橙只作强调）
 COLORS = {
@@ -207,6 +219,89 @@ class StatusPill(tk.Frame):
         if text:
             cv.create_text(22, h // 2, text=text, anchor='w', fill=fg,
                            font=('Segoe UI', 10))
+
+
+class ZTPText(scrolledtext.ScrolledText):
+    """统一文本框外观：1px 中性细线替代 tk 默认的 3D 凹槽（sunken）。
+
+    tk.Text 默认 relief=SUNKEN + bd=1 会在四边画出灰色立体槽，是界面上最显旧的元素之一；
+    这里统一改成「白底 + 1px 描边，聚焦才变虎橙」，和输入框/表格视觉语言一致。
+    """
+
+    def __init__(self, parent, **kw):
+        kw.setdefault('relief', 'flat')
+        kw.setdefault('bd', 0)
+        kw.setdefault('highlightthickness', 1)
+        kw.setdefault('highlightbackground', COLORS['border'])
+        kw.setdefault('highlightcolor', COLORS['accent'])
+        kw.setdefault('background', COLORS['panel'])
+        kw.setdefault('foreground', COLORS['text'])
+        kw.setdefault('insertbackground', COLORS['text'])
+        kw.setdefault('selectbackground', COLORS['accent_soft'])
+        kw.setdefault('selectforeground', COLORS['text'])
+        kw.setdefault('padx', 8)
+        kw.setdefault('pady', 6)
+        scrolledtext.ScrolledText.__init__(self, parent, **kw)
+
+
+def enable_zebra(tree, respect_tags=()):
+    """给 ttk.Treeview 打「隔行淡底纹」。
+
+    ttk.Treeview 没有行分隔线选项，一行一行的横线只能靠极淡斑马纹暗示；
+    直接用 tag 逐行刷会在批量灌数据时退化成 O(n^2)，所以这里包装 insert/delete，
+    只标脏，等 idle 时合并成一次重排。
+    'zebra' 只设 background，不覆盖已有 tag 的 foreground（状态色照旧）；
+    respect_tags 里的 tag（如回采「手工录入/不可达」的底色）优先，不打斑马纹。
+    """
+    try:
+        if getattr(tree, '_zebra_ready', False):
+            return tree
+        tree.tag_configure('zebra', background=COLORS['zebra'])
+        tree._zebra_ready = True
+        tree._zebra_dirty = False
+        _orig_insert = tree.insert
+        _orig_delete = tree.delete
+
+        def _retag():
+            tree._zebra_dirty = False
+            try:
+                for i, iid in enumerate(tree.get_children('')):
+                    try:
+                        cur = tuple(tree.item(iid, 'tags') or ())
+                    except Exception:
+                        continue
+                    new = tuple(t for t in cur if t != 'zebra')
+                    if i % 2 == 1 and not any(t in respect_tags for t in new):
+                        new = new + ('zebra',)
+                    if new != cur:
+                        tree.item(iid, tags=new)
+            except Exception:
+                pass
+
+        def _mark():
+            if tree._zebra_dirty:
+                return
+            tree._zebra_dirty = True
+            try:
+                tree.after_idle(_retag)
+            except Exception:
+                tree._zebra_dirty = False
+
+        def _insert(parent, index, iid=None, **kw):
+            res = _orig_insert(parent, index, iid, **kw)
+            _mark()
+            return res
+
+        def _delete(*items):
+            res = _orig_delete(*items)
+            _mark()
+            return res
+
+        tree.insert = _insert
+        tree.delete = _delete
+    except Exception:
+        pass
+    return tree
 
 
 def get_resource_path(relative_path):
@@ -1271,7 +1366,7 @@ class ZTPCombobox(tk.Frame):
 class ZTPIntegratedTool:
     def __init__(self, root):
         self.root = root
-        self.root.title("ZTP")
+        self.root.title("ZTP 综合工具 v%s" % APP_VERSION)
         # 窗口尺寸自适应：默认 1809x852（1080p 可用尺寸），小屏按 92%/86% 缩入，
         # 并设 minsize——1366x768 笔记本不再溢出出屏。
         try:
@@ -1428,7 +1523,7 @@ class ZTPIntegratedTool:
         self.netconf_cap_summary_var = tk.StringVar(value="未连接")
         ttk.Label(cap_frame, textvariable=self.netconf_cap_summary_var,
                   foreground="#1F6FB2", padding=(6, 2)).pack(anchor='w')
-        self.netconf_caps_text = scrolledtext.ScrolledText(cap_frame, height=4, wrap=tk.WORD,
+        self.netconf_caps_text = ZTPText(cap_frame, height=4, wrap=tk.WORD,
                                                            font=('Consolas', 9))
         self.netconf_caps_text.pack(fill=tk.X, padx=6, pady=4)
         self.netconf_caps_text.insert(tk.END, "（连接后显示服务端协商能力与 session-id）")
@@ -1508,7 +1603,7 @@ class ZTPIntegratedTool:
                     values=["set", "test-then-set", "test-only"], state='readonly', width=14).pack(side=tk.LEFT, padx=4)
         ttk.Label(edit_f, text="配置内容（H3C 模块/表/行/列；会自动包 <top>，无需手写）:",
                   padding=(6, 0)).pack(anchor='w')
-        self.netconf_edit_xml = scrolledtext.ScrolledText(edit_f, height=8, wrap=tk.WORD, font=('Consolas', 10))
+        self.netconf_edit_xml = ZTPText(edit_f, height=8, wrap=tk.WORD, font=('Consolas', 10))
         self.netconf_edit_xml.pack(fill=tk.BOTH, expand=True, padx=6, pady=4)
         # 【重要】原示例是 IETF YANG（ietf-interfaces），发到 H3C 必报 unknown-namespace
         self.netconf_edit_xml.insert(tk.END,
@@ -1546,7 +1641,7 @@ class ZTPIntegratedTool:
                   foreground="#8B9BB0").pack(side=tk.LEFT, padx=10)
 
         ttk.Label(cli_f, text="命令行（每行一条）:", padding=(6, 0)).pack(anchor='w')
-        self.netconf_cli_text = scrolledtext.ScrolledText(cli_f, height=8, wrap=tk.WORD, font=('Consolas', 10))
+        self.netconf_cli_text = ZTPText(cli_f, height=8, wrap=tk.WORD, font=('Consolas', 10))
         self.netconf_cli_text.pack(fill=tk.BOTH, expand=True, padx=6, pady=4)
         self.netconf_cli_text.insert(tk.END, "display vlan\ndisplay interface brief")
         cli_btn_row = ttk.Frame(cli_f)
@@ -1644,7 +1739,7 @@ class ZTPIntegratedTool:
         ops.add(raw_f, text='原始 RPC')
         ttk.Label(raw_f, text="自定义 <rpc> 内部 XML（无需包裹 <rpc>/message-id；"
                               "可直接使用 nc: 与 h3c: 前缀）:", padding=(6, 0)).pack(anchor='w')
-        self.netconf_raw_xml = scrolledtext.ScrolledText(raw_f, height=10, wrap=tk.WORD, font=('Consolas', 10))
+        self.netconf_raw_xml = ZTPText(raw_f, height=10, wrap=tk.WORD, font=('Consolas', 10))
         self.netconf_raw_xml.pack(fill=tk.BOTH, expand=True, padx=6, pady=4)
         self.netconf_raw_xml.insert(tk.END,
             '<!-- 例：取 Syslog 模块全部运行状态 -->\n'
@@ -1692,7 +1787,7 @@ class ZTPIntegratedTool:
         ttk.Label(sub_btns, textvariable=self.netconf_sub_count_var, foreground="#1F6FB2").pack(side=tk.LEFT, padx=(12, 2))
 
         ttk.Label(sub_f, text="实时事件（设备上送的 <notification>）:", padding=(6, 0)).pack(anchor='w')
-        self.netconf_sub_text = scrolledtext.ScrolledText(sub_f, height=14, wrap=tk.WORD, font=('Consolas', 9))
+        self.netconf_sub_text = ZTPText(sub_f, height=14, wrap=tk.WORD, font=('Consolas', 9))
         self.netconf_sub_text.pack(fill=tk.BOTH, expand=True, padx=6, pady=4)
         self.netconf_sub_text.insert(tk.END, "（订阅后，设备主动上送的事件会实时显示在这里）")
         self.netconf_sub_text.config(state=tk.DISABLED)
@@ -1707,7 +1802,7 @@ class ZTPIntegratedTool:
         # ---------------- 输出区 ----------------
         out_frame = ttk.LabelFrame(netconf_frame, text="报文 / 日志")
         out_frame.pack(fill=tk.BOTH, expand=True, padx=8, pady=(2, 8))
-        self.netconf_output = scrolledtext.ScrolledText(out_frame, height=10, wrap=tk.WORD, font=('Consolas', 9))
+        self.netconf_output = ZTPText(out_frame, height=10, wrap=tk.WORD, font=('Consolas', 9))
         self.netconf_output.pack(fill=tk.BOTH, expand=True, padx=6, pady=4)
         self.netconf_output.insert(tk.END, "等待连接...\n")
 
@@ -2943,9 +3038,21 @@ class ZTPIntegratedTool:
                 self._nav_buttons[key] = btn
                 self._nav_titles[key] = label   # 标题条存干净文字，不带图标
 
-        # 底部版本信息
-        tk.Label(sb, text="v1.0 · 小范", bg=c['header_bg'], fg='#475569',
-                 font=('Segoe UI', 9)).pack(side=tk.BOTTOM, pady=14)
+        # 底部版本信息（版本号 + 「检查更新」都可点：打开检查更新）
+        ver_row = tk.Frame(sb, bg=c['header_bg'])
+        ver_row.pack(side=tk.BOTTOM, fill=tk.X, pady=12)
+        ver_lbl = tk.Label(ver_row, text="v%s · 小范" % APP_VERSION, bg=c['header_bg'],
+                           fg='#475569', font=('Segoe UI', 9), cursor='hand2')
+        ver_lbl.pack(side=tk.LEFT, padx=(18, 0))
+        upd_lbl = tk.Label(ver_row, text="检查更新", bg=c['header_bg'], fg='#64748B',
+                           font=('Segoe UI', 9), cursor='hand2')
+        upd_lbl.pack(side=tk.RIGHT, padx=(0, 18))
+        self._update_link = upd_lbl
+        self._update_link_text = "检查更新"
+        for _w in (ver_lbl, upd_lbl):
+            _w.bind('<Button-1>', lambda _e: self._check_update(manual=True))
+        upd_lbl.bind('<Enter>', lambda _e: upd_lbl.configure(fg='#FFFFFF'))
+        upd_lbl.bind('<Leave>', lambda _e: upd_lbl.configure(fg='#64748B'))
 
     def _new_page(self, key):
         """创建一个内容页 frame 并注册到导航容器（grid 叠放，靠 _show_nav 切换显隐）。"""
@@ -3344,6 +3451,20 @@ class ZTPIntegratedTool:
             else:
                 results.append(('warn', 'TFTP 服务未启动（端口状态检测失败，可忽略后手动启动）'))
         # 2 option66 / 脚本文件服务器 IP（A 方案排错表第 1 条：留空回退 192.168.1.10 假成功）
+        # 附带一致性提示：scripts/ 里已生成的脚本烤的 IP 与当前配置不一致时，直接点出来。
+        _meta_ip = ''
+        _meta_note = ''
+        try:
+            _meta_ip = (self._read_script_meta().get('server_ip') or '').strip()
+        except Exception:
+            _meta_ip = ''
+        try:
+            _now_ip = (self._get_tftp_server_ip() or '').strip()
+        except Exception:
+            _now_ip = ''
+        if _meta_ip and _now_ip and _meta_ip != _now_ip:
+            _meta_note = ('；注意 scripts/ 里已生成脚本烤的是 %s，与当前 %s 不一致，请重新生成脚本'
+                          % (_meta_ip, _now_ip))
         t66 = ''
         try:
             t66 = self.dhcp_tftp_var.get().strip()
@@ -3360,9 +3481,9 @@ class ZTPIntegratedTool:
             except Exception:
                 ip = ''
             if ip and ip != '192.168.1.10':
-                results.append(('ok', 'option66 留空，脚本 FILE_SERVER_IP 回退取本机地址：%s' % ip))
+                results.append(('ok', 'option66 留空，脚本 FILE_SERVER_IP 回退取本机地址：%s%s' % (ip, _meta_note)))
             else:
-                results.append(('error', 'option66 未填写且无法确定本机地址——脚本 FILE_SERVER_IP 将烤成 192.168.1.10，设备拉配置/版本会假成功 404'))
+                results.append(('error', 'option66 未填写且无法确定本机地址——脚本 FILE_SERVER_IP 将烤成 192.168.1.10，设备拉配置/版本会假成功 404%s' % _meta_note))
         # 3 option67 bootfile（A 方案排错表第 2 条：必须 scripts/ztp_script.py）
         bf = ''
         try:
@@ -3696,11 +3817,14 @@ class ZTPIntegratedTool:
         st.map('Save.TButton',
                background=[('active', c['accent_pressed']), ('disabled', '#D1D5DB')],
                foreground=[('active', '#FFFFFF'), ('disabled', '#9CA3AF')])
-        # 分组框：标题由橙改深灰（原来这里也是橙色，属于强调色滥用）
+        # 分组框：去掉 clam 默认那圈 1px 方框 + 浅色高光边，只留「小标题 + 内容」。
+        # 25 处 ttk.LabelFrame 调用点零改动——靠样式级把 border/light/dark 三色刷成底色、
+        # borderwidth=0 摘掉 Labelframe.border 元素，整屏立刻少掉 25 个「方框」。
         st.configure('TLabelframe', background=c['app_bg'], foreground=c['text'],
-                     bordercolor=c['border'])
+                     bordercolor=c['app_bg'], lightcolor=c['app_bg'],
+                     darkcolor=c['app_bg'], borderwidth=0, relief='flat')
         st.configure('TLabelframe.Label', background=c['app_bg'], foreground=c['text'],
-                     font=('Segoe UI', 10, 'bold'))
+                     font=('Segoe UI', 10, 'bold'), padding=[0, 6])
         # Combobox：中性描边，焦点态才用虎橙（小面积强调，合理）
         st.configure('TCombobox',
                      fieldbackground=c['panel'],
@@ -3741,15 +3865,32 @@ class ZTPIntegratedTool:
             opt('*TCombobox*Listbox.borderWidth', 1)
         except Exception:
             pass
-        # ---------- 表格：浅表头 + 行高 32 + 淡色选中行 ----------
+        # ---------- 表格：无外框 + 表头无格线 + 隔行淡底纹 ----------
+        # 原来的观感「low」主要来自两处：① 表格四周一圈 1px 实线方框；
+        # ② clam 的 Treeheading.border 给每个表头格各画一圈边（light/dark 是深色）。
+        # 这里 borderwidth=0 + relief=flat 摘掉外框，并把表头的 border/light/dark
+        # 三色统一刷成表头底色，逐格方框随之消失。
         st.configure('Treeview', background=c['panel'], foreground=c['text'],
-                     fieldbackground=c['panel'], rowheight=32, font=('Segoe UI', 10),
-                     borderwidth=1, relief='solid', bordercolor=c['border'])
-        # 表头由深块改浅底深字（原来深色表头占了整屏视觉重心）
+                     fieldbackground=c['panel'], rowheight=30, font=('Segoe UI', 10),
+                     borderwidth=0, relief='flat', bordercolor=c['panel'])
         st.configure('Treeview.Heading', background=c['head_bg'], foreground=c['head_text'],
-                     font=('Segoe UI', 10, 'bold'), padding=[8, 7], borderwidth=0,
-                     bordercolor=c['border'])
+                     font=('Segoe UI', 10, 'bold'), padding=[10, 8], borderwidth=0,
+                     relief='flat', bordercolor=c['head_bg'],
+                     lightcolor=c['head_bg'], darkcolor=c['head_bg'])
         st.map('Treeview.Heading', background=[('active', '#F1F2F4')])
+        # 再兜一层：直接把 Treeheading.border 元素从布局里摘掉，
+        # 表头变成一整条浅灰带（不依赖主题色实现，换 Tk 版本也不会回潮）。
+        try:
+            st.layout('Treeview.Heading', [
+                ('Treeheading.cell', {'sticky': 'nswe', 'children': [
+                    ('Treeheading.padding', {'sticky': 'nswe', 'children': [
+                        ('Treeheading.image', {'side': 'left', 'sticky': ''}),
+                        ('Treeheading.text', {'sticky': 'we'}),
+                    ]}),
+                ]}),
+            ])
+        except Exception:
+            pass
         # 选中行：淡橙底 + 深字（原来整行实心橙，太重且和状态色打架）
         st.map('Treeview', background=[('selected', c['accent_soft'])],
                foreground=[('selected', c['text'])])
@@ -4305,6 +4446,7 @@ class ZTPIntegratedTool:
             tree.column('status', width=100, anchor='w')
             tree.column('elapsed_sec', width=70, anchor='e')
             tree.column('speed_bps', width=90, anchor='e')
+            enable_zebra(tree)
 
             vsb = ttk.Scrollbar(frame, orient='vertical', command=tree.yview)
             hsb = ttk.Scrollbar(frame, orient='horizontal', command=tree.xview)
@@ -4832,6 +4974,7 @@ class ZTPIntegratedTool:
         # 创建Treeview
         columns = ("序号", "设备名称", "SN序列号", "设备型号", "版本文件", "配置文件", "补丁文件", "状态")
         self.device_tree = ttk.Treeview(list_frame, columns=columns, show="headings", height=15)
+        enable_zebra(self.device_tree)
         
         for col in columns:
             self.device_tree.heading(col, text=col)
@@ -5067,6 +5210,7 @@ class ZTPIntegratedTool:
             with open(out_path, "w", encoding="utf-8") as f:
                 f.write(content)
             self.log_message("已重新生成统一多设备脚本(单文件): {}".format(out_path))
+            self._write_script_meta(server_ip, content, "统一脚本（自动重生成）")
             if hasattr(self, 'script_text'):
                 self.script_text.delete(1.0, tk.END)
                 self.script_text.insert(1.0, content)
@@ -5578,6 +5722,7 @@ class ZTPIntegratedTool:
         # 创建Treeview
         model_columns = ("序号", "型号名称", "系列", "默认版本文件", "升级命令", "升级+补丁命令", "重启命令", "默认补丁文件", "补丁命令", "提交命令")
         self.model_tree = ttk.Treeview(template_frame, columns=model_columns, show="headings", height=12)
+        enable_zebra(self.model_tree)
         
         for col in model_columns:
             self.model_tree.heading(col, text=col)
@@ -6136,7 +6281,7 @@ class ZTPIntegratedTool:
         script_display_frame = ttk.LabelFrame(script_frame, text="生成的脚本")
         script_display_frame.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
         
-        self.script_text = scrolledtext.ScrolledText(script_display_frame, wrap=tk.WORD)
+        self.script_text = ZTPText(script_display_frame, wrap=tk.WORD)
         self.script_text.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
         
         # 初始化显示单设备模式
@@ -6194,6 +6339,7 @@ class ZTPIntegratedTool:
         # 连接记录列表（带实时进度、速度、块大小）
         conn_columns = ("时间", "客户端IP", "请求文件", "块大小", "进度", "已传/总大小", "速度", "状态")
         self.connection_tree = ttk.Treeview(connection_frame, columns=conn_columns, show="headings", height=10)
+        enable_zebra(self.connection_tree)
         
         col_widths = {
             "时间": 150,
@@ -6221,7 +6367,7 @@ class ZTPIntegratedTool:
         log_frame.pack(fill=tk.BOTH, expand=True, pady=(4, 0))
         
         # 日志文本框
-        self.log_text = scrolledtext.ScrolledText(log_frame, height=8, wrap=tk.WORD)
+        self.log_text = ZTPText(log_frame, height=8, wrap=tk.WORD)
         self.log_text.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
         
         # 日志控制按钮
@@ -6246,6 +6392,7 @@ class ZTPIntegratedTool:
 
         board_cols = ("设备名称", "SN", "管理IP", "状态", "配置文件", "最近时间")
         self.dispatch_tree = ttk.Treeview(bottom, columns=board_cols, show="headings", height=6)
+        enable_zebra(self.dispatch_tree)
         board_widths = {"设备名称": 170, "SN": 190, "管理IP": 130,
                         "状态": 110, "配置文件": 220, "最近时间": 150}
         for col in board_cols:
@@ -6461,6 +6608,7 @@ class ZTPIntegratedTool:
         
         columns = ("时间", "客户端IP", "设备SN", "设备名称", "文件名", "类型", "文件大小", "状态", "总耗时", "平均速度")
         self.history_tree = ttk.Treeview(list_frame, columns=columns, show="headings", height=14)
+        enable_zebra(self.history_tree)
         
         col_widths = {
             "时间": 140, "客户端IP": 110, "设备SN": 150, "设备名称": 120,
@@ -6528,11 +6676,31 @@ class ZTPIntegratedTool:
         recall_frame = tk.Frame(scroll_canvas, bg='#F7F8FA')
         _inner_window = scroll_canvas.create_window((0, 0), window=recall_frame, anchor='nw')
 
+        def _sync_page_scrollbar(_e=None):
+            """内容装得下就收掉页面级滚动条：避免「页面一条 + 表格/文本框各一条」双层滚动条。
+            只在状态切换时 pack/forget；宽度变化会反过来影响换行高度，用去抖合并成一次。"""
+            try:
+                need = recall_frame.winfo_reqheight() > scroll_canvas.winfo_height() + 2
+                if need and not vsb.winfo_ismapped():
+                    vsb.pack(side=tk.RIGHT, fill=tk.Y)
+                elif (not need) and vsb.winfo_ismapped():
+                    vsb.pack_forget()
+            except Exception:
+                pass
+
         def _on_inner_cfg(_e):
             scroll_canvas.configure(scrollregion=scroll_canvas.bbox('all'))
+            try:
+                scroll_canvas.after(120, _sync_page_scrollbar)
+            except Exception:
+                pass
 
         def _on_canvas_cfg(e):
             scroll_canvas.itemconfig(_inner_window, width=e.width)
+            try:
+                scroll_canvas.after(120, _sync_page_scrollbar)
+            except Exception:
+                pass
 
         recall_frame.bind('<Configure>', _on_inner_cfg)
         scroll_canvas.bind('<Configure>', _on_canvas_cfg)
@@ -6579,7 +6747,7 @@ class ZTPIntegratedTool:
         # ---- 回采命令（可自定义）----
         cmd_frame = ttk.LabelFrame(recall_frame, text="回采命令（每行一条；结束符 #9999 自动追加，无需填写）")
         cmd_frame.pack(fill=tk.X, padx=8, pady=4)
-        self.recall_cmds_text = scrolledtext.ScrolledText(cmd_frame, wrap=tk.WORD, height=5, font=('Consolas', 10))
+        self.recall_cmds_text = ZTPText(cmd_frame, wrap=tk.WORD, height=5, font=('Consolas', 10))
         self.recall_cmds_text.pack(fill=tk.X, padx=4, pady=4)
         self.recall_cmds_text.insert(tk.END, '\n'.join(self.recall_cmds))
         # 若加载时过滤了旧默认命令 scr dis（v9.1 之前残留），在命令框顶部插入一行黄字提示
@@ -6630,7 +6798,7 @@ class ZTPIntegratedTool:
         # ---- 批量导入管理IP / 账号密码 ----
         batch_frame = ttk.LabelFrame(recall_frame, text="批量导入管理IP / 账号密码（粘贴后点「解析并填入」）")
         batch_frame.pack(fill=tk.X, padx=8, pady=4)
-        self.recall_batch_text = scrolledtext.ScrolledText(batch_frame, wrap=tk.WORD, height=4, font=('Consolas', 10))
+        self.recall_batch_text = ZTPText(batch_frame, wrap=tk.WORD, height=4, font=('Consolas', 10))
         self.recall_batch_text.pack(fill=tk.X, padx=4, pady=4)
         self.recall_batch_text.insert(tk.END,
             "每行一台：设备名,IP           或   设备名,IP,用户名,密码\n"
@@ -6655,6 +6823,9 @@ class ZTPIntegratedTool:
         dev_frame.pack(fill=tk.BOTH, expand=True, padx=8, pady=4)
         cols = ("选择", "设备名称", "账号", "密码", "配置文件", "管理IP", "状态")
         self.recall_tree = ttk.Treeview(dev_frame, columns=cols, show="headings", height=10)
+        # 回采表的「手工录入/不可达/身份不符」行自带底色，斑马纹要给它们让位
+        enable_zebra(self.recall_tree,
+                     respect_tags=('cred_manual', 'cred_unreachable', 'cred_ident_fail'))
         widths = {"选择": 50, "设备名称": 140, "账号": 130, "密码": 180, "配置文件": 200, "管理IP": 140, "状态": 120}
         for c in cols:
             self.recall_tree.heading(c, text=c)
@@ -6772,14 +6943,14 @@ class ZTPIntegratedTool:
                       font=('Microsoft YaHei UI', 10, 'bold')).pack(side=tk.LEFT, padx=(10, 0))
         alog = ttk.LabelFrame(auto_frame, text="自动回采流水")
         alog.pack(fill=tk.X, padx=8, pady=(0, 6))
-        self.auto_recall_log_text = scrolledtext.ScrolledText(
+        self.auto_recall_log_text = ZTPText(
             alog, wrap=tk.WORD, height=6, font=('Consolas', 10), state='disabled')
         self.auto_recall_log_text.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
 
         # ---- 结果区 ----
         res_frame = ttk.LabelFrame(recall_frame, text="回采比对结果")
         res_frame.pack(fill=tk.BOTH, expand=True, padx=8, pady=4)
-        self.recall_report_text = scrolledtext.ScrolledText(res_frame, wrap=tk.WORD, font=('Consolas', 10))
+        self.recall_report_text = ZTPText(res_frame, wrap=tk.WORD, font=('Consolas', 10))
         self.recall_report_text.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
         self.recall_report_text.insert(tk.END, "（尚无结果。选中设备、填好凭据与管理IP后，点「回采并对比」。）")
         self.recall_report_text.configure(state='disabled')
@@ -8964,6 +9135,7 @@ class ZTPIntegratedTool:
         help_menu = tk.Menu(menubar, tearoff=0)
         menubar.add_cascade(label="帮助", menu=help_menu)
         help_menu.add_command(label="使用说明", command=self.show_help)
+        help_menu.add_command(label="检查更新", command=lambda: self._check_update(manual=True))
         help_menu.add_command(label="关于", command=self.show_about)
     
     # 添加所有缺失的方法的简化实现
@@ -9490,6 +9662,7 @@ SW-Agg-01,219801A3R56245V0000G,S9800G,S9800G-CMW710-R8307P60.ipe,219801A3R56245V
                     with open(out_path, "w", encoding="utf-8") as f:
                         f.write(script_content)
                     self.log_message("已写出设备脚本(按SN分发): %s" % out_path)
+                    self._write_script_meta(server_ip, script_content, "设备脚本 %s" % sn)
                 except Exception as we:
                     self.log_message("写出设备脚本失败: %s" % we)
             else:
@@ -9537,32 +9710,91 @@ print("ZTP脚本执行完成")
             self.log_message(f"生成ZTP脚本时发生错误: {str(e)}")
             messagebox.showerror("错误", f"生成脚本失败: {str(e)}")
     
-    def _get_tftp_server_ip(self):
-        """统一从 DHCP/TFTP 服务页取 TFTP 服务器 IP。
+    # ---- 生成脚本所用服务器 IP 的三级来源（顺序即优先级，见 _tftp_server_ip_with_source）----
+    _TFTP_IP_SOURCES = (
+        ('dhcp_tftp_var', 'DHCP 服务页 option66（TFTP 服务器名）'),
+        ('dhcp_server_ip_var', 'DHCP 服务页「服务器IP(本机)」'),
+        ('ip_var', 'HTTP 服务页绑定 IP（DHCP 页未初始化时才用，兜底）'),
+    )
+
+    def _tftp_server_ip_with_source(self):
+        """返回 (ip, 来源说明)：把「这个 IP 到底哪来的」显式暴露给日志，别再猜。
 
         优先级（与 DHCP 服务页「留空=同服务器IP」语义一致）：
-          1) self.dhcp_tftp_var(option66 显式填写)
-          2) self.dhcp_server_ip_var(DHCP 服务器 IP)
-          3) self.ip_var(HTTP 服务页兜底，仅在 DHCP 页未初始化时使用)
-          4) "192.168.253.251"(最终兜底默认值)
-        之前版本读 self.ip_var，结果把 HTTP 服务的旧值(如 192.168.1.3)烤进了设备脚本，
-        与 DHCP/TFTP 实际下发的不一致，导致下载 .ipe 找不到文件。
+          1) dhcp_tftp_var  —— option66 显式填写的 TFTP 服务器地址（最准，和交换机一致）
+          2) dhcp_server_ip_var —— DHCP 服务页的「服务器IP(本机)」
+          3) ip_var         —— HTTP 服务页绑定 IP（仅当 DHCP 页还没初始化时的兜底）
+          4) 192.168.253.251 —— 三处都空时的硬兜底（此时应判为配置错误，别拿去开局）
         """
-        for getter in (
-            lambda: getattr(self, 'dhcp_tftp_var', None),
-            lambda: getattr(self, 'dhcp_server_ip_var', None),
-            lambda: getattr(self, 'ip_var', None),
-        ):
+        for attr, desc in self._TFTP_IP_SOURCES:
             try:
-                v = getter()
+                v = getattr(self, attr, None)
                 if v is None:
                     continue
                 s = v.get().strip()
                 if s:
-                    return s
+                    return s, '%s = %s' % (desc, s)
             except Exception:
                 continue
-        return "192.168.253.251"
+        return "192.168.253.251", '三处都没填，落硬兜底 192.168.253.251（属配置错误）'
+
+    def _get_tftp_server_ip(self):
+        """统一从 DHCP/TFTP 服务页取 TFTP 服务器 IP（优先级见 _tftp_server_ip_with_source）。
+
+        之前版本读 self.ip_var，结果把 HTTP 服务的旧值(如 192.168.1.3)烤进了设备脚本，
+        与 DHCP/TFTP 实际下发的不一致，导致下载 .ipe 找不到文件。
+        """
+        return self._tftp_server_ip_with_source()[0]
+
+    # ---- 脚本 IP 一致性：把「上次烤进脚本的 IP」落到 scripts/.ztp_script.meta.json ----
+    def _script_meta_path(self):
+        """scripts/.ztp_script.meta.json：记录上次生成脚本用的 IP / 时间 / sha1 / 类型。"""
+        return os.path.join(self.tftp_root_dir, "scripts", ".ztp_script.meta.json")
+
+    def _read_script_meta(self):
+        try:
+            with open(self._script_meta_path(), "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    def _write_script_meta(self, server_ip, content, kind):
+        """记下本次生成用的 IP —— 下次生成/预检才能发现「IP 变了但脚本没重生成」。"""
+        try:
+            import hashlib
+            out_dir = os.path.join(self.tftp_root_dir, "scripts")
+            if not os.path.isdir(out_dir):
+                os.makedirs(out_dir)
+            meta = {
+                "server_ip": (server_ip or "").strip(),
+                "kind": kind,
+                "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "sha1": hashlib.sha1((content or "").encode("utf-8")).hexdigest(),
+                "app_version": APP_VERSION,
+            }
+            with open(self._script_meta_path(), "w", encoding="utf-8") as f:
+                json.dump(meta, f, ensure_ascii=False, indent=2)
+        except Exception as e:
+            try:
+                self.log_message("写入脚本元信息失败: %s" % e)
+            except Exception:
+                pass
+
+    def _confirm_script_ip(self, server_ip, kind):
+        """生成前确认：本次要烤进脚本的 IP 与上次不同就二次确认。
+
+        只在「用户主动点生成」的路径调用；自动重生成路径不弹窗，避免打断自动化流程。
+        """
+        prev = (self._read_script_meta().get("server_ip") or "").strip()
+        cur = (server_ip or "").strip()
+        if not prev or not cur or prev == cur:
+            return True
+        return messagebox.askyesno(
+            "服务器 IP 变了",
+            "上次生成%s用的服务器 IP：%s\n本次将写入：%s\n\n"
+            "如果交换机 option66 / tftp-server 还是旧 IP，换了 IP 的脚本会拉不到文件。\n"
+            "确认用 %s 重新生成？" % (kind, prev, cur, cur))
 
     def generate_bootstrap_script(self):
         """生成通用引导脚本(按SN分发): <tftp_root>/scripts/ztp_script.py。
@@ -9573,6 +9805,10 @@ print("ZTP脚本执行完成")
             self.log_message("无法导入 create_bootstrap_script: %s" % e)
             return
         server_ip = self._get_tftp_server_ip()
+        self.log_message("脚本服务器 IP 来源：%s" % self._tftp_server_ip_with_source()[1])
+        if not self._confirm_script_ip(server_ip, "引导脚本"):
+            self.log_message("已取消生成引导脚本（服务器 IP 变更未确认）")
+            return
         try:
             content = create_bootstrap_script(server_ip)
         except Exception as e:
@@ -9586,6 +9822,7 @@ print("ZTP脚本执行完成")
             with open(out_path, "w", encoding="utf-8") as f:
                 f.write(content)
             self.log_message("已生成通用引导脚本(按SN分发): %s" % out_path)
+            self._write_script_meta(server_ip, content, "引导脚本")
             self.log_message("提示: DHCP option67 保持 scripts/ztp_script.py；每台设备将按自身 SN 拉取 ztp_<SN>.py")
             if hasattr(self, 'script_text'):
                 self.script_text.delete(1.0, tk.END)
@@ -9605,6 +9842,10 @@ print("ZTP脚本执行完成")
             self.log_message("无法导入 create_unified_script_content: %s" % e)
             return
         server_ip = self._get_tftp_server_ip()
+        self.log_message("脚本服务器 IP 来源：%s" % self._tftp_server_ip_with_source()[1])
+        if not self._confirm_script_ip(server_ip, "统一脚本"):
+            self.log_message("已取消生成统一脚本（服务器 IP 变更未确认）")
+            return
         config_dir = ZTP_TFTP_CONFIG_SUBDIR  # 固定为相对子目录名，切勿改用 self.config_dir_var（绝对路径）
         cfg = {"devices": getattr(self, 'devices', {}), "device_models": getattr(self, 'device_models', {})}
         if not cfg["devices"]:
@@ -9623,6 +9864,7 @@ print("ZTP脚本执行完成")
             with open(out_path, "w", encoding="utf-8") as f:
                 f.write(content)
             self.log_message("已生成统一多设备脚本(单文件): %s" % out_path)
+            self._write_script_meta(server_ip, content, "统一脚本")
             self.log_message("DHCP option67 保持 scripts/ztp_script.py 即可；每台设备按自身 SN 查表下载各自配置")
         except Exception as e:
             self.log_message("写出统一脚本失败: %s" % e)
@@ -10614,10 +10856,177 @@ ZTP 快速上手指南：
 """
         messagebox.showinfo("使用说明", help_text)
     
+    # ------------------------------------------------------------------ 在线更新（v1.0.0 起）
+    def _check_update(self, manual=True):
+        """检查 GitHub Releases 是否有新版本。
+
+        manual=True：菜单/侧边栏「检查更新」触发，任何结果都给明确反馈；
+        manual=False：启动后静默检查，只在确实有新版时提示，网络失败只写日志不打扰。
+        """
+        if updater is None:
+            if manual:
+                messagebox.showinfo("检查更新", "更新模块不可用（缺少 updater.py）。")
+            return
+        if getattr(self, '_update_busy', False):
+            if manual:
+                messagebox.showinfo("检查更新", "正在检查更新，请稍候…")
+            return
+        self._update_busy = True
+        if manual:
+            self.log_message("检查更新：正在查询最新版本…")
+            self._set_update_link_text("检查中…")
+
+        def _worker():
+            info, err = None, ''
+            try:
+                info = updater.fetch_latest_release(APP_REPO)
+            except Exception as e:
+                err = str(e)
+            try:
+                self.root.after(0, lambda: self._on_update_checked(manual, info, err))
+            except Exception:
+                pass
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _set_update_link_text(self, text):
+        try:
+            lbl = getattr(self, '_update_link', None)
+            if lbl is not None:
+                self._update_link_text = text or "检查更新"
+                lbl.configure(text=self._update_link_text)
+        except Exception:
+            pass
+
+    def _on_update_checked(self, manual, info, err):
+        self._update_busy = False
+        self._set_update_link_text(None)
+        if err:
+            self.log_message("检查更新失败：%s" % err)
+            if manual:
+                messagebox.showwarning(
+                    "检查更新",
+                    "获取最新版本失败：\n%s\n\n可稍后再试，或到 GitHub Releases 手动下载。" % err)
+            return
+        latest = (info or {}).get('version') or ''
+        if not updater.is_newer(latest, APP_VERSION):
+            self.log_message("检查更新：当前 v%s 已是最新" % APP_VERSION)
+            if manual:
+                messagebox.showinfo("检查更新", "当前版本 v%s 已是最新版本。" % APP_VERSION)
+            return
+        notes = ((info or {}).get('notes') or '').strip()
+        if len(notes) > 700:
+            notes = notes[:700] + '…'
+        self.log_message("检查更新：发现新版本 v%s（当前 v%s）" % (latest, APP_VERSION))
+        if not (info or {}).get('exe_url'):
+            messagebox.showinfo(
+                "发现新版本 v%s" % latest,
+                "最新版本 v%s 没有提供 exe 资产，请手动下载：\n%s"
+                % (latest, (info or {}).get('url') or ''))
+            return
+        if not messagebox.askyesno(
+                "发现新版本 v%s" % latest,
+                "当前版本：v%s\n最新版本：v%s\n\n%s\n\n现在下载并安装？安装完成后程序会自动重启。"
+                % (APP_VERSION, latest, notes or '（该版本没有填写更新说明）')):
+            return
+        self._download_update(info)
+
+    def _download_update(self, info):
+        """下载新 exe → 写 update.cmd → 退出由脚本替换并重启（失败回滚旧 exe）。"""
+        exe = None
+        try:
+            exe = updater.current_exe()
+        except Exception:
+            exe = None
+        if not exe:
+            messagebox.showinfo(
+                "手动更新",
+                "当前是源码运行模式，自动替换只在打包后的 exe 中生效。\n"
+                "请下载后解压覆盖同名 exe：\n%s" % (info.get('url') or ''))
+            return
+        latest = info.get('version') or ''
+        dlg = tk.Toplevel(self.root)
+        dlg.title("正在更新到 v%s" % latest)
+        dlg.transient(self.root)
+        dlg.resizable(False, False)
+        dlg.configure(bg=COLORS['panel'])
+        try:
+            dlg.grab_set()
+        except Exception:
+            pass
+        ttk.Label(dlg, text="正在下载 v%s，完成后自动重启…" % latest).pack(padx=20, pady=(18, 8))
+        pct = tk.DoubleVar(value=0.0)
+        ttk.Progressbar(dlg, orient='horizontal', length=380, maximum=100,
+                        variable=pct).pack(padx=20, pady=(0, 6))
+        tip = tk.StringVar(value="0%")
+        ttk.Label(dlg, textvariable=tip, foreground=COLORS['muted']).pack(padx=20, pady=(0, 16))
+        new_file = exe + '.new'
+
+        def _progress(done, total):
+            try:
+                p = (done * 100.0 / total) if total else 0.0
+                msg = ('%.0f%%  %.1f MB' % (p, done / 1048576.0))
+                if total:
+                    msg += ' / %.1f MB' % (total / 1048576.0)
+            except Exception:
+                return
+            try:
+                self.root.after(0, lambda: (pct.set(p), tip.set(msg)))
+            except Exception:
+                pass
+
+        def _worker():
+            try:
+                updater.download_file(info['exe_url'], new_file, progress=_progress)
+                if not updater.verify_new_exe(new_file):
+                    raise updater.UpdateError('下载到的文件不是有效的 exe（可能被网络网关拦截）')
+                updater.apply_update(exe, new_file, os.getpid())
+            except Exception as e:
+                try:
+                    self.root.after(0, lambda: self._update_failed(dlg, new_file, str(e)))
+                except Exception:
+                    pass
+                return
+            try:
+                self.root.after(0, lambda: self._update_restart(dlg))
+            except Exception:
+                pass
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _update_failed(self, dlg, new_file, msg):
+        try:
+            dlg.destroy()
+        except Exception:
+            pass
+        try:
+            if new_file and os.path.isfile(new_file):
+                os.remove(new_file)
+        except Exception:
+            pass
+        self.log_message("更新失败：%s" % msg)
+        messagebox.showerror(
+            "更新失败",
+            "下载或准备更新时出错：\n%s\n\n当前版本 v%s 未改动，可继续使用。" % (msg, APP_VERSION))
+
+    def _update_restart(self, dlg):
+        try:
+            dlg.destroy()
+        except Exception:
+            pass
+        self.log_message("更新包已就绪，正在退出并替换 exe，随后自动重启…")
+        try:
+            self._shutdown(tray_too=True)
+        except Exception:
+            try:
+                self.root.destroy()
+            except Exception:
+                pass
+
     def show_about(self):
         """显示关于信息"""
         about_text = """
-ZTP 集成管理工具 v1.0
+ZTP 综合工具 v%s
 
 一个用于网络设备零接触部署的集成管理工具
 
@@ -10629,9 +11038,9 @@ ZTP 集成管理工具 v1.0
 - 实时监控
 
 开发者：小范
-版本：1.0
+版本：%s（GitHub Releases 可在线升级）
 """
-        messagebox.showinfo("关于", about_text)
+        messagebox.showinfo("关于", about_text % (APP_VERSION, APP_VERSION))
     
     def on_closing(self):
         """程序关闭事件：
@@ -11588,6 +11997,12 @@ def main():
     # 设置关闭事件
     root.protocol("WM_DELETE_WINDOW", app.on_closing)
     
+    # 启动后静默检查更新（延后 6 秒，避开预检/状态刷新；失败只写日志不弹窗）
+    try:
+        root.after(6000, lambda: app._check_update(manual=False))
+    except Exception:
+        pass
+
     # 启动主循环
     root.mainloop()
 

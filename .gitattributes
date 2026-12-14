@@ -7,6 +7,7 @@
 *.vbs text eol=crlf
 
 ztp_integrated_tool.py text eol=crlf
+updater.py text eol=crlf
 ztp_recall.py text eol=lf
 auto_recall.py text eol=lf
 netconf_client.py text eol=lf
