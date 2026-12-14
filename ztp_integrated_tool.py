@@ -1392,6 +1392,9 @@ class ZTPIntegratedTool:
         self.config_file = get_resource_path("ztp_config.json")
         self._transfer_refresh_id = None
         self._tray_icon = None  # 系统托盘图标对象（pystray），由 _init_system_tray 创建
+        # 脚本生成页手动指定的服务器 IP（选中的网卡）；空 = 走自动推断
+        self.script_server_ip = ''
+        self.script_server_nic = ''
 
         # 初始化目录变量
         self.version_dir = get_resource_path("version")
@@ -6216,6 +6219,8 @@ class ZTPIntegratedTool:
             parent = self.content_area
         script_frame = ttk.Frame(parent)
         script_frame.pack(fill=tk.BOTH, expand=True)
+        # 服务器 IP 分区（放在最上方：生成脚本前第一眼就该确认「烤的是哪个 IP」）
+        self._build_script_ip_panel(script_frame)
         # 设备选择区域
         device_select_frame = ttk.LabelFrame(script_frame, text="设备选择")
         device_select_frame.pack(fill=tk.X, padx=5, pady=5)
@@ -6287,6 +6292,116 @@ class ZTPIntegratedTool:
         # 初始化显示单设备模式
         self.on_script_type_changed()
     
+    # ------------------------------------------------------------------ 脚本服务器 IP（网卡选择）
+    AUTO_SCRIPT_IP_LABEL = '自动（option66 → DHCP 页本机 IP）'
+    _NIC_PHYSICAL_KEYS = ('以太网', 'ethernet', 'wlan', 'wi-fi', 'wireless',
+                          '本地连接', 'eth', 'realtek', 'intel', 'killer')
+
+    def _build_script_ip_panel(self, parent):
+        """「脚本生成」页顶部：手动挑选本机某块网卡的地址作为 ZTP_FILE_SERVER_IP。
+
+        为什么需要它：多网卡机器（管理网 + 业务网 + VMware/Hyper-V/VPN）上，
+        自动推断只会取「第一个非回环地址」，很容易烤进一块设备根本不通的网卡。
+        这里让用户显式指定，并在下方实时显示「当前生效 IP + 来源」。
+        """
+        box = ttk.LabelFrame(parent, text="服务器 IP（写进脚本的 FILE_SERVER_IP）")
+        box.pack(fill=tk.X, padx=5, pady=5)
+        row = ttk.Frame(box)
+        row.pack(fill=tk.X, padx=8, pady=(6, 2))
+        ttk.Label(row, text="网卡地址").pack(side=tk.LEFT)
+        self.script_ip_var = tk.StringVar()
+        self.script_ip_cb = ZTPCombobox(row, textvariable=self.script_ip_var,
+                                        state="readonly", width=46)
+        self.script_ip_cb.pack(side=tk.LEFT, padx=(6, 4))
+        self.script_ip_cb.bind('<<ComboboxSelected>>', self._on_script_ip_picked)
+        ttk.Button(row, text="刷新网卡", command=self.refresh_script_ip_options).pack(side=tk.LEFT, padx=4)
+        ttk.Label(row, text="选具体网卡 = 生成脚本一律写这个 IP；选「自动」= 按 option66 → DHCP 页本机 IP 推断",
+                  foreground=COLORS['muted']).pack(side=tk.LEFT, padx=(8, 0))
+        self.script_ip_hint_var = tk.StringVar(value="")
+        ttk.Label(box, textvariable=self.script_ip_hint_var,
+                  foreground=COLORS['muted']).pack(anchor='w', padx=8, pady=(0, 6))
+        self._script_ip_map = {}
+        self.refresh_script_ip_options()
+
+    def _nic_sort_key(self, entry):
+        """物理网卡优先排序（与 DHCP 页 IP 下拉同一套规则），避免 VPN/虚拟网卡排最前。"""
+        name = (entry[0] or '').lower()
+        prio = 1 if any(k in name for k in self._NIC_PHYSICAL_KEYS) else 2
+        return (prio, name)
+
+    def refresh_script_ip_options(self):
+        """刷新网卡下拉：第一项「自动」，其后为本机各网卡 IPv4（同 IP 只留一条）。"""
+        try:
+            entries = list(self._enumerate_nics() or [])
+        except Exception as e:
+            entries = []
+            self.log_message("枚举网卡失败：%s" % e)
+        try:
+            entries.sort(key=self._nic_sort_key)
+        except Exception:
+            pass
+        values = [self.AUTO_SCRIPT_IP_LABEL]
+        mapping = {self.AUTO_SCRIPT_IP_LABEL: ''}
+        seen = set()
+        for name, ip in entries:
+            ip = (ip or '').strip()
+            if not ip or ip in seen:
+                continue
+            seen.add(ip)
+            label = '%s   ·   %s' % (ip, name or '未命名网卡')
+            values.append(label)
+            mapping[label] = ip
+        self._script_ip_map = mapping
+        if hasattr(self, 'script_ip_cb'):
+            try:
+                self.script_ip_cb['values'] = values
+            except Exception:
+                pass
+        # 回填上次选择（配置里存的 IP → 对应网卡项），找不到就回「自动」
+        cur_ip = (getattr(self, 'script_server_ip', '') or '').strip()
+        picked = self.AUTO_SCRIPT_IP_LABEL
+        if cur_ip:
+            for lb, ip in mapping.items():
+                if ip and ip == cur_ip:
+                    picked = lb
+                    break
+        if hasattr(self, 'script_ip_var'):
+            self.script_ip_var.set(picked)
+        self._apply_script_ip_choice(picked, quiet=True)
+
+    def _on_script_ip_picked(self, _e=None):
+        """下拉变更：落实选择 + 落配置（下次启动仍按这块网卡）。"""
+        label = self.script_ip_var.get() if hasattr(self, 'script_ip_var') else ''
+        self._apply_script_ip_choice(label)
+        try:
+            self.save_config()
+        except Exception:
+            pass
+
+    def _apply_script_ip_choice(self, label, quiet=False):
+        """把下拉选择落到 script_server_ip / script_server_nic，并刷新「当前生效」提示。"""
+        mapping = getattr(self, '_script_ip_map', {}) or {}
+        ip = mapping.get(label, '')
+        nic = ''
+        if ip and '·' in label:
+            nic = label.split('·', 1)[1].strip()
+        self.script_server_ip = ip
+        self.script_server_nic = nic
+        try:
+            now_ip, now_src = self._tftp_server_ip_with_source()
+            if hasattr(self, 'script_ip_hint_var'):
+                self.script_ip_hint_var.set('当前生效：%s —— %s' % (now_ip, now_src))
+        except Exception:
+            pass
+        if not quiet:
+            try:
+                if ip:
+                    self.log_message("脚本服务器 IP 已指定：%s（网卡 %s）" % (ip, nic or '未知'))
+                else:
+                    self.log_message("脚本服务器 IP 恢复自动推断（option66 → DHCP 页本机 IP）")
+            except Exception:
+                pass
+
     def create_monitor_tab(self, parent=None):
         if parent is None:
             parent = self.content_area
@@ -9720,12 +9835,20 @@ print("ZTP脚本执行完成")
     def _tftp_server_ip_with_source(self):
         """返回 (ip, 来源说明)：把「这个 IP 到底哪来的」显式暴露给日志，别再猜。
 
-        优先级（与 DHCP 服务页「留空=同服务器IP」语义一致）：
-          1) dhcp_tftp_var  —— option66 显式填写的 TFTP 服务器地址（最准，和交换机一致）
+        优先级：
+          0) script_server_ip —— 「脚本生成」页手动挑的网卡地址（用户显式指定，压过一切自动推断）
+          1) dhcp_tftp_var  —— option66 显式填写的 TFTP 服务器地址（和交换机一致）
           2) dhcp_server_ip_var —— DHCP 服务页的「服务器IP(本机)」
           3) ip_var         —— HTTP 服务页绑定 IP（仅当 DHCP 页还没初始化时的兜底）
-          4) 192.168.253.251 —— 三处都空时的硬兜底（此时应判为配置错误，别拿去开局）
+          4) 192.168.253.251 —— 全空时的硬兜底（此时应判为配置错误，别拿去开局）
         """
+        # 0) 手动指定优先：多网卡现场（管理网 + 业务网 + VPN）自动推断经常挑错，
+        #    这里让用户在「脚本生成」页直接选具体网卡，选了就一律用这个地址。
+        _manual = (getattr(self, 'script_server_ip', '') or '').strip()
+        if _manual:
+            _nic = (getattr(self, 'script_server_nic', '') or '').strip()
+            return _manual, ('脚本生成页手动指定%s = %s'
+                             % (('网卡「%s」' % _nic) if _nic else '地址', _manual))
         for attr, desc in self._TFTP_IP_SOURCES:
             try:
                 v = getattr(self, attr, None)
@@ -10655,6 +10778,14 @@ if __name__ == "__main__":
                     if hasattr(self, 'tftp_blksize_var'):
                         self.tftp_blksize_var.set(str(self.tftp_blksize))
 
+                # 加载「脚本服务器 IP」手动指定（上一次选的网卡）
+                scr = config.get('script', {})
+                if isinstance(scr, dict) and scr:
+                    self.script_server_ip = (scr.get('server_ip') or '').strip()
+                    self.script_server_nic = (scr.get('server_nic') or '').strip()
+                    if hasattr(self, 'script_ip_cb'):
+                        self.refresh_script_ip_options()
+
                 # 更新界面
                 if hasattr(self, 'version_dir_var'):
                     self.version_dir_var.set(self.version_dir)
@@ -10703,6 +10834,11 @@ if __name__ == "__main__":
                     'root_dir': self.tftp_root_dir,
                     'port': self.tftp_port,
                     'blksize': self.tftp_blksize,
+                },
+                # 脚本生成页手动指定的服务器 IP（空 = 自动推断）
+                'script': {
+                    'server_ip': getattr(self, 'script_server_ip', ''),
+                    'server_nic': getattr(self, 'script_server_nic', ''),
                 }
             }
             

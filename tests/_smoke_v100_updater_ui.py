@@ -176,7 +176,9 @@ root.update_idletasks()
 check('S3 respect_tags 行不打斑马纹', 'zebra' not in _tags(tv2, 'k1'), _tags(tv2, 'k1'))
 check('S3 respect_tags 不影响其它行', 'zebra' in _tags(tv2, 'k2'), _tags(tv2, 'k2'))
 
-# ---- IP 来源
+# ---- IP 来源（先清掉可能持久化的「手动网卡」，保证断言的是自动优先级链）
+app.script_server_ip = ''
+app.script_server_nic = ''
 ip, src = app._tftp_server_ip_with_source()
 check('S3 IP 来源二元组', isinstance(ip, str) and ip and isinstance(src, str) and src, (ip, src))
 check('S3 _get_tftp_server_ip 与来源一致', app._get_tftp_server_ip() == ip)
