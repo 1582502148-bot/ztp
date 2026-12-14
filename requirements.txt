@@ -1,0 +1,8 @@
+paramiko>=3.4
+psutil>=5.9
+pystray>=0.19
+Pillow>=10.0
+
+# 打包用（可选）
+# pyinstaller>=6.17
+# packaging

@@ -1,0 +1,32 @@
+{
+  "devices": {},
+  "device_models": {
+    "H3C S5560": {
+      "series": "H3C",
+      "default_version": "s5560-cmw710-boot-r6555p01.bin",
+      "upgrade_command": "boot-loader file flash:/{ipe} main",
+      "upgrade_with_patch_command": "boot-loader file flash:/{ipe} patch flash:/{patch} main",
+      "reboot_command": "reboot force",
+      "default_patch": "",
+      "patch_command": "install activate patch flash:/{patch} all main",
+      "commit_command": "install commit"
+    }
+  },
+  "version_dir": "version",
+  "config_dir": "配置文件",
+  "dhcp": {
+    "server_ip": "192.168.1.10",
+    "pool_start": "192.168.1.100",
+    "pool_end": "192.168.1.200",
+    "subnet": "255.255.255.0",
+    "gateway": "192.168.1.1",
+    "lease": 3600,
+    "tftp": "",
+    "bootfile": "scripts/ztp_script.py"
+  },
+  "tftp": {
+    "root_dir": ".",
+    "port": 69,
+    "blksize": 1468
+  }
+}

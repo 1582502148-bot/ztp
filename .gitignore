@@ -1,0 +1,46 @@
+# ---------- 运行时数据（含设备 SN / 现场配置，严禁入库）----------
+ztp_config.json
+recall_config.json
+recall_outputs/
+configuration/*
+!configuration/.gitkeep
+scripts/*
+!scripts/.gitkeep
+version/*
+!version/.gitkeep
+logs/*
+!logs/.gitkeep
+配置文件/*
+!配置文件/.gitkeep
+ZTP_Standalone_Package/
+
+# ---------- 构建产物 ----------
+build/
+build_prev*/
+_obsolete_autoclean_build_*/
+dist/
+__pycache__/
+*.py[cod]
+_pyz.bin
+upx-*/
+*.exe.old*
+*.spec.bak
+
+# ---------- 备份 / 归档 ----------
+_backup/
+_archive/
+_疑似无效文件/
+*.bak
+*.bak_*
+*.old*
+*.log
+
+# ---------- 厂商资料（版权文档，不入库）----------
+docs/*.pdf
+
+# ---------- 工具 / 编辑器 ----------
+.workbuddy/
+.screenshots/
+.trae/
+.vscode/
+.idea/

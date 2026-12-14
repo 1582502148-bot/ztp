@@ -1,0 +1,18 @@
+# 项目铁律：主程序必须纯 CRLF；回采/NETCONF 三个模块必须 LF。
+# 其余文本按 git 默认归一化，首次检出即恢复 Windows 换行。
+* text=auto
+*.md text
+*.json text
+*.bat text eol=crlf
+*.vbs text eol=crlf
+
+ztp_integrated_tool.py text eol=crlf
+ztp_recall.py text eol=lf
+auto_recall.py text eol=lf
+netconf_client.py text eol=lf
+
+*.ipe binary
+*.bin binary
+*.ico binary
+*.png binary
+*.pdf binary
