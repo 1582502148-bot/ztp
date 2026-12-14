@@ -8,6 +8,7 @@
 """
 import io
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -33,7 +34,9 @@ SRC = io.open(os.path.join(ROOT, 'ztp_integrated_tool.py'), encoding='utf-8', ne
 USRC = io.open(os.path.join(ROOT, 'updater.py'), encoding='utf-8', newline='').read()
 
 # ---------------------------------------------------------------- S1 静态断言
-check('S1 版本常量 1.0.0', 'APP_VERSION = "1.0.0"' in SRC)
+check('S1 版本常量存在且为 x.y.z',
+      bool(re.search(r'APP_VERSION = "(\d+\.\d+\.\d+)"', SRC)),
+      re.search(r'APP_VERSION = "([\d.]+)"', SRC).group(1))
 check('S1 仓库常量', 'APP_REPO = "1582502148-bot/ztp"' in SRC)
 check('S1 旧硬编码版本标签已移除', 'text="v1.0 · 小范"' not in SRC)
 check('S1 侧边栏版本入口读常量', 'text="v%s · 小范" % APP_VERSION' in SRC)
@@ -122,7 +125,9 @@ root = tk.Tk()
 root.withdraw()
 app = zit.ZTPIntegratedTool(root)
 check('S3 主程序实例化 OK', app is not None)
-check('S3 模块版本 = 1.0.0', zit.APP_VERSION == '1.0.0')
+check('S3 模块版本与源码常量一致',
+      zit.APP_VERSION == re.search(r'APP_VERSION = "([\d.]+)"', SRC).group(1),
+      (zit.APP_VERSION,))
 check('S3 侧边栏版本入口已建', getattr(app, '_update_link', None) is not None
       and app._update_link.cget('text') == '检查更新')
 

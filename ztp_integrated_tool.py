@@ -28,7 +28,7 @@ import ctypes
 
 # ---- 版本单一事实来源 ----
 # 侧边栏版本入口 / 关于框 / 更新检查 / 打包版本资源都读这里：以后发版只改这一行。
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 # GitHub 仓库（更新检查走 api.github.com/repos/<owner>/<repo>/releases/latest）
 APP_REPO = "1582502148-bot/ztp"
 
