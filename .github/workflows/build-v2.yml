@@ -66,6 +66,7 @@ jobs:
       # 同步到 Gitee 发行版，方便国内用户直接从 Gitee 下载 / 走 Gitee 更新通道。
       # 需要在 GitHub 仓库 Settings → Secrets and variables → Actions 中配置
       # GITEE_TOKEN（Gitee 私人令牌，勾选 projects 权限）。未配置则跳过。
+      # 注意：Gitee 同步失败不会阻塞 GitHub Release，只会打印警告。
       - name: 同步到 Gitee 发行版
         if: startsWith(github.ref, 'refs/tags/v')
         env:
@@ -75,27 +76,30 @@ jobs:
         run: |
           if (-not $env:GITEE_TOKEN) { Write-Host "::notice::未配置 GITEE_TOKEN，跳过 Gitee 同步"; exit 0 }
           $repo = "fan-the-young/ztp"
-          $body = "自动构建产物（onedir 目录包），与 GitHub Release 同步。下载后解压运行 ZTP_Tool.exe，整个文件夹需保持完整（含 _internal）。"
-          $createBody = @{
-            access_token = $env:GITEE_TOKEN
-            tag_name     = $env:TAG
-            name         = $env:TAG
-            body         = $body
-            prerelease   = "false"
-          }
-          # 先尝试创建；若该 tag 已存在发行版，则取回已有 id 复用，避免重复发布失败
-          $rel = $null
+          $body = "ZTP Tool release $env:TAG. Download and run ZTP_Tool.exe (keep the whole folder with _internal)."
           try {
-            $rel = Invoke-RestMethod -Method Post -Uri "https://gitee.com/api/v5/repos/$repo/releases" -Body $createBody -ContentType "application/x-www-form-urlencoded"
+            # 用 curl 创建发行版（表单编码，避免 PowerShell Invoke-RestMethod 的中文编码问题）
+            $createOut = curl.exe -s -X POST "https://gitee.com/api/v5/repos/$repo/releases" `
+              --data-urlencode "access_token=$env:GITEE_TOKEN" `
+              --data-urlencode "tag_name=$env:TAG" `
+              --data-urlencode "name=$env:TAG" `
+              --data-urlencode "body=$body" `
+              --data-urlencode "prerelease=false"
+            $rel = $createOut | ConvertFrom-Json -ErrorAction Stop
+            if (-not $rel.id) {
+              # 创建失败（多半是该 tag 已有发行版），取回已有 id
+              $listOut = curl.exe -s "https://gitee.com/api/v5/repos/$repo/releases?access_token=$env:GITEE_TOKEN"
+              $rel = $listOut | ConvertFrom-Json | Where-Object { $_.tag_name -eq $env:TAG } | Select-Object -First 1
+            }
+            if (-not $rel -or -not $rel.id) { throw "无法定位 Gitee release，原始返回：$createOut" }
+            $rid = $rel.id
+            Write-Host "Gitee release id=$rid"
+            # 上传资产
+            $upOut = curl.exe -s -X POST "https://gitee.com/api/v5/repos/$repo/releases/$rid/attach_files" `
+              -F "access_token=$env:GITEE_TOKEN" `
+              -F "file=@dist/ZTP_Tool.zip"
+            Write-Host "Gitee 资产上传返回：$upOut"
+            Write-Host "::notice::Gitee 同步完成"
           } catch {
-            $existing = Invoke-RestMethod -Method Get -Uri "https://gitee.com/api/v5/repos/$repo/releases?access_token=$($env:GITEE_TOKEN)"
-            $rel = $existing | Where-Object { $_.tag_name -eq $env:TAG } | Select-Object -First 1
-            if (-not $rel) { throw }
+            Write-Host "::warning::Gitee 同步失败：$($_.Exception.Message)；不影响 GitHub Release，可手动补传或重跑此步"
           }
-          $rid = $rel.id
-          Write-Host "Gitee release id=$rid"
-          # 上传资产（multipart/form-data）
-          curl.exe -s -X POST "https://gitee.com/api/v5/repos/$repo/releases/$rid/attach_files" `
-            -F "access_token=$env:GITEE_TOKEN" `
-            -F "file=@dist/ZTP_Tool.zip" | Out-Null
-          Write-Host "Gitee 资产上传完成"
