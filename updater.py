@@ -153,17 +153,27 @@ def fetch_latest_release(repo=DEFAULT_REPO, timeout=8, source='github'):
 
 
 def fetch_latest_release_any(timeout=6):
-    """先 Gitee、失败再 GitHub（国内直连 GitHub 常超时，Gitee 作为主源）。
+    """Gitee 与 GitHub 都查，返回版本号较高的那个。
 
-    两边都失败时抛 UpdateError，把两个源的原因都带上，方便判断是网络还是没发版。
+    原“Gitee 主、GitHub 备”策略有坑：只要 Gitee 发过版，哪怕比 GitHub 旧，
+    也会被当成最新，导致客户端永远升不到 GitHub 上的新版。
+    改为两个源都抓，按 parse_version 取高的那个；两边都失败才抛错。
     """
     errors = []
+    best = None
     for label, fn in (('Gitee', lambda: _fetch_gitee(timeout)),
                       ('GitHub', lambda: _fetch_github(timeout))):
         try:
-            return fn()
+            info = fn()
+            ver = info.get('version') if isinstance(info, dict) else None
+            if not ver:
+                continue
+            if best is None or parse_version(ver) > parse_version(best['version']):
+                best = info
         except Exception as e:
             errors.append('%s：%s' % (label, e))
+    if best is not None:
+        return best
     raise UpdateError('；'.join(errors) or '所有更新源都不可用')
 
 

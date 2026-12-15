@@ -96,7 +96,7 @@ python -m PyInstaller v2\build.spec --noconfirm
 
 程序内「检查更新」直接读 GitHub Release，因此发版时需满足：
 
-- 标签版本高于程序内版本号（`v2/backend/__init__.py` 的 `VERSION`，当前 `1.0.5`）；
+- 标签版本高于程序内版本号（`v2/backend/__init__.py` 的 `VERSION`，当前 `1.0.6`）；
 - Release 资产里要有名字含 `ztp_tool` 的 zip（`ZTP_Tool.zip`），解压后含
   `ZTP_Tool.exe` 与 `_internal/`；
 - 仓库需为公开，否则匿名查询 Release 会 404。
