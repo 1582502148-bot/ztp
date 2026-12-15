@@ -1,0 +1,14 @@
+# ZTP Tool v2（pywebview 桌面版）运行与打包依赖
+# 用法：pip install -r requirements-v2.txt
+# 若只是运行源码，除 pyinstaller 外都需要；打包时再加上 pyinstaller。
+
+fastapi>=0.110,<1.0
+uvicorn[standard]>=0.29
+pywebview>=5.0
+pythonnet>=3.0
+paramiko>=3.4
+psutil>=5.9
+
+# 打包
+pyinstaller>=6.17
+packaging

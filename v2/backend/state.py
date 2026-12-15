@@ -698,6 +698,32 @@ class AppState(object):
                 'message': '新增 %d 台，跳过 %d 台（SN 已存在）' % (len(added), len(skipped)),
                 'devices': devices}
 
+    # ---------------------------------------------------------------- 扫描配置目录
+    def scan_config_dir(self):
+        """扫描 configuration 目录：文件名去掉后缀即 SN（.cfg 优先于同名 .txt）。"""
+        path = self.config_dir
+        if not os.path.isdir(path):
+            return {'ok': False, 'message': '配置目录不存在：%s' % path, 'items': []}
+        pairs, seen = [], set()
+        names = sorted(os.listdir(path), key=lambda n: (os.path.splitext(n)[1].lower() != '.cfg',
+                                                        n.lower()))
+        for name in names:
+            if name.startswith('.'):
+                continue
+            ext = os.path.splitext(name)[1].lower()
+            if ext not in ('.cfg', '.txt'):
+                continue
+            sn = name[:-len(ext)]
+            if not sn or sn.upper() in seen:
+                continue
+            seen.add(sn.upper())
+            pairs.append({'sn': sn, 'file': name})
+        if not pairs:
+            return {'ok': False, 'dir': path, 'items': [], 'count': 0,
+                    'message': 'configuration 目录里没有 .cfg/.txt 配置：%s' % path}
+        return {'ok': True, 'dir': path, 'items': pairs, 'count': len(pairs),
+                'message': '扫描到 %d 个配置文件' % len(pairs)}
+
     def import_devices_file(self, path):
         """按 v1 列结构导入设备（设备名称/SN序列号/设备型号/版本文件/配置文件/补丁文件）。
 
@@ -1026,6 +1052,91 @@ class AppState(object):
         return {'ok': True, 'message': '已保存 %s' % safe, 'path': path, 'name': safe}
 
 
+    # ---------------------------------------------------------------- 部署文件浏览
+    # 可在线预览的文本后缀；.ipe/.bin/.pat 是二进制固件，只给大小与修改时间
+    PREVIEW_EXTS = ('.cfg', '.txt', '.py', '.json', '.log', '.xml', '.csv', '.md',
+                    '.ini', '.conf', '.yaml', '.yml', '.bat', '.sh')
+
+    def file_dir(self, kind):
+        """三个部署目录：config=configuration / scripts / version（与 TFTP 实际服务的一致）。"""
+        return {
+            'config': self.config_dir,
+            'scripts': os.path.join(self.tftp_root, 'scripts'),
+            'version': self.version_dir,
+        }.get(str(kind or ''), '')
+
+    @staticmethod
+    def _file_label(name, is_dir):
+        if is_dir:
+            return '目录'
+        ext = os.path.splitext(name)[1].lower()
+        return {'.cfg': '配置', '.txt': '配置', '.py': '脚本', '.ipe': '版本',
+                '.pat': '补丁', '.bin': '固件/补丁'}.get(ext, '其他')
+
+    def files_view(self, kind):
+        """目录清单：名称、大小、修改时间、是否可预览（前端文件页表格用）。"""
+        path = self.file_dir(kind)
+        if not path:
+            return {'ok': False, 'message': '未知目录：%s（应为 config / scripts / version）' % (kind or '')}
+        entries = []
+        try:
+            names = os.listdir(path)
+        except Exception as e:
+            return {'ok': False, 'message': '读取目录失败：%s' % e,
+                    'kind': kind, 'dir': path, 'entries': [], 'count': 0, 'total_size': 0}
+        for name in names:
+            if name.startswith('.'):
+                # .gitkeep / .ztp_script.meta.json 属于内部占位与元数据，不对用户展示
+                continue
+            full = os.path.join(path, name)
+            try:
+                is_dir = os.path.isdir(full)
+                info = os.stat(full)
+            except Exception:
+                continue
+            ext = '' if is_dir else os.path.splitext(name)[1].lower()
+            entries.append({
+                'name': name,
+                'size': 0 if is_dir else info.st_size,
+                'mtime': info.st_mtime,
+                'dir': is_dir,
+                'ext': ext,
+                'label': self._file_label(name, is_dir),
+                'preview': (not is_dir) and ext in self.PREVIEW_EXTS,
+            })
+        # 目录在前、同类按名字排序（前端默认顺序所见即此顺序）
+        entries.sort(key=lambda e: (not e['dir'], e['name'].lower()))
+        return {'ok': True, 'kind': kind, 'dir': path, 'entries': entries,
+                'count': len(entries), 'total_size': sum(e['size'] for e in entries)}
+
+    def read_deploy_file(self, kind, name, limit=2 * 1024 * 1024):
+        """读文本类部署文件给 Monaco 只读预览（超过 2MB 或二进制一律拒绝）。"""
+        path = self.file_dir(kind)
+        if not path:
+            return {'ok': False, 'message': '未知目录：%s' % (kind or '')}
+        safe = self._safe_name(name, self.PREVIEW_EXTS)
+        if not safe:
+            return {'ok': False, 'message': '该文件不支持在线预览（固件/补丁请打开所在目录查看）'}
+        full = os.path.join(path, safe)
+        if not os.path.isfile(full):
+            return {'ok': False, 'message': '文件不存在：%s' % safe}
+        try:
+            size = os.path.getsize(full)
+        except Exception:
+            size = 0
+        if size > limit:
+            return {'ok': False, 'message': '文件超过 %d MB，不在线预览' % (limit // (1024 * 1024))}
+        try:
+            with open(full, 'r', encoding='utf-8', errors='replace') as f:
+                content = f.read()
+        except Exception as e:
+            return {'ok': False, 'message': '读取失败：%s' % e}
+        lower = safe.lower()
+        language = 'python' if lower.endswith('.py') else 'xml' if lower.endswith('.xml') else 'comware'
+        return {'ok': True, 'name': safe, 'path': full, 'content': content,
+                'size': size, 'language': language}
+
+    # ---------------------------------------------------------------- 预检
     def preflight(self):
         d = self.config.get('dhcp') or {}
         ctx = PreflightContext(

@@ -40,6 +40,12 @@ def batch_add(request: Request, body: dict):
     return request.app.state.ztp.batch_add_devices(body.get('sns') or [], body.get('model') or '')
 
 
+@router.post('/scan-config')
+def scan_config(request: Request):
+    """扫描 configuration 目录：文件名去后缀即 SN，前端据此按序自动建行。"""
+    return request.app.state.ztp.scan_config_dir()
+
+
 @router.post('/import')
 def import_devices(request: Request, body: dict):
     return request.app.state.ztp.import_devices_file((body or {}).get('path') or '')

@@ -12,7 +12,7 @@
 import os
 import sys
 
-VERSION = '2.0.0-alpha.1'
+VERSION = '1.0.2'
 
 if getattr(sys, 'frozen', False):
     # 打包（onedir）：数据目录 = exe 同目录（可写，ztp_config.json / configuration / logs …）；

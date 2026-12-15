@@ -4,6 +4,7 @@ import { NDropdown, useMessage } from 'naive-ui'
 import Icon from '../components/Icon.vue'
 import ServicePill from '../components/ServicePill.vue'
 import UpdateDialog from '../components/UpdateDialog.vue'
+import ChangelogDialog from '../components/ChangelogDialog.vue'
 import { useAppStore } from '../stores/app'
 import { useEventsStore } from '../stores/events'
 import { post } from '../api'
@@ -17,10 +18,15 @@ const app = useAppStore()
 const events = useEventsStore()
 const message = useMessage()
 const updateOpen = ref(false)
+const logOpen = ref(false)
 
+const version = computed(() => `v${app.info?.version || '1.0.2'}`)
 const tools = computed(() => [
-  { label: app.dark ? '切换浅色主题' : '切换深色主题', key: 'theme' },
+  { label: `当前版本 ${version.value}`, key: 'version', disabled: true },
   { label: '检查更新', key: 'update' },
+  { label: '更新日志', key: 'changelog' },
+  { type: 'divider', key: 'd0' },
+  { label: app.dark ? '切换浅色主题' : '切换深色主题', key: 'theme' },
   { label: '打开 configuration 目录', key: 'open:config_dir' },
   { label: '打开 version 目录', key: 'open:version_dir' },
   { label: '打开传输日志目录', key: 'open:logs_dir' },
@@ -35,6 +41,10 @@ async function onSelect(key) {
   }
   if (key === 'update') {
     updateOpen.value = true
+    return
+  }
+  if (key === 'changelog') {
+    logOpen.value = true
     return
   }
   if (key === 'recheck') {
@@ -66,6 +76,7 @@ async function onSelect(key) {
       </span>
       <ServicePill kind="tftp" />
       <ServicePill kind="dhcp" />
+      <span class="ver-chip mono" :title="`ZTP 部署工具 ${version}`">{{ version }}</span>
       <button
         class="icon-btn"
         type="button"
@@ -82,4 +93,5 @@ async function onSelect(key) {
     </div>
   </header>
   <UpdateDialog v-model:show="updateOpen" />
+  <ChangelogDialog v-model:show="logOpen" />
 </template>

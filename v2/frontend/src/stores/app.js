@@ -25,6 +25,8 @@ export const useAppStore = defineStore('app', {
     services: { tftp: { running: false, port: 69 }, dhcp: { running: false } },
     tick: 0,
     lastError: '',
+    // 页面注册的「离开前确认」回调（如设备表有未保存修改时）：返回 false 表示取消跳转
+    leaveGuard: null,
   }),
   getters: {
     dark: (s) => s.theme === 'dark',
@@ -51,10 +53,18 @@ export const useAppStore = defineStore('app', {
         this.route = hashPath()
       })
     },
-    go(path) {
-      if (!path || path === this.route) return
+    setLeaveGuard(fn) {
+      this.leaveGuard = typeof fn === 'function' ? fn : null
+    },
+    clearLeaveGuard() {
+      this.leaveGuard = null
+    },
+    async go(path) {
+      if (!path || path === this.route) return false
+      if (this.leaveGuard && (await this.leaveGuard(path)) === false) return false
       this.route = path
       location.hash = '#' + path
+      return true
     },
     bump() {
       this.tick += 1

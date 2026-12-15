@@ -1,16 +1,65 @@
 # -*- coding: utf-8 -*-
 """系统级接口：运行信息 / 网卡枚举 / 打开目录 / 端口占用 / 同步本机 IP。"""
 
+import os
 import platform
 import sys
 import time
 
 from fastapi import APIRouter, Request
 
-from .. import VERSION
+from .. import BUNDLE_ROOT, APP_ROOT, VERSION
 from ..nets import list_ipv4, port_owner, primary_ip
 
 router = APIRouter(prefix='/api/system', tags=['system'])
+
+_CHANGELOG_NAMES = ('CHANGELOG.md', 'changelog.md')
+
+
+def _changelog_text():
+    """更新日志：源码在仓库根、打包后在 _MEIPASS 根（build.spec 已作为 datas 收集）。"""
+    for root in (APP_ROOT, BUNDLE_ROOT):
+        for name in _CHANGELOG_NAMES:
+            path = os.path.join(root, name)
+            if not os.path.isfile(path):
+                continue
+            try:
+                with open(path, 'r', encoding='utf-8', errors='replace') as f:
+                    return f.read()
+            except Exception:
+                continue
+    return ''
+
+
+def _parse_changelog(text):
+    """把 CHANGELOG.md 解析成 [{version, date, sections:[{title, items[]}]}]。"""
+    versions, cur, section = [], None, None
+    for raw in (text or '').splitlines():
+        line = raw.rstrip()
+        if line.startswith('## '):
+            title = line[3:].strip()
+            head, _, date = title.partition(']')
+            cur = {'version': head.lstrip('[').strip(), 'date': date.lstrip(' -').strip(),
+                   'sections': []}
+            versions.append(cur)
+            section = None
+        elif line.startswith('### ') and cur is not None:
+            section = {'title': line[4:].strip(), 'items': []}
+            cur['sections'].append(section)
+        elif line.startswith('- ') and cur is not None:
+            if section is None:
+                section = {'title': '其他', 'items': []}
+                cur['sections'].append(section)
+            section['items'].append(line[2:].strip())
+    return versions
+
+
+@router.get('/changelog')
+def changelog():
+    versions = _parse_changelog(_changelog_text())
+    return {'ok': True, 'current': VERSION, 'versions': versions,
+            'message': '' if versions else '未找到 CHANGELOG.md'}
+
 
 
 @router.get('/info')
@@ -50,6 +99,7 @@ def open_path(request: Request, body: dict):
         target = {
             'config_dir': st.config_dir,
             'version_dir': st.version_dir,
+            'scripts_dir': st.file_dir('scripts'),
             'tftp_root': st.tftp_root,
             'logs_dir': st.tftp_root + '/logs',
         }.get(kind, target)

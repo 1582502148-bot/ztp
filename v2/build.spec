@@ -12,7 +12,7 @@
 #
 # 用法（在仓库根目录执行）：
 #     pyinstaller v2/build.spec --clean --noconfirm
-# 产物：dist/ZTP_Tool_v2/ZTP_Tool_v2.exe（整个目录一起分发）
+# 产物：dist/ZTP_Tool/ZTP_Tool.exe（整个目录一起分发）
 
 import os
 
@@ -74,6 +74,8 @@ a = Analysis(
         (os.path.join(ROOT, 'v2', 'frontend', 'dist'), 'frontend/dist'),
         # 窗口图标 → _MEIPASS/assets（frozen 下 desktop.py 从这里取图标）
         (os.path.join(ROOT, 'assets', 'ztp_v2.ico'), 'assets'),
+        # 更新日志 → _MEIPASS/CHANGELOG.md（界面「更新日志」读取）
+        (os.path.join(ROOT, 'CHANGELOG.md'), '.'),
     ],
     hiddenimports=hidden,
     hookspath=[],
@@ -94,7 +96,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name='ZTP_Tool_v2',
+    name='ZTP_Tool',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -112,5 +114,5 @@ coll = COLLECT(
     a.datas,
     strip=False,
     upx=False,
-    name='ZTP_Tool_v2',
+    name='ZTP_Tool',
 )

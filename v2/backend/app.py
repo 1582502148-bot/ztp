@@ -15,7 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
 from . import VERSION
-from .api import connections, dashboard, devices, dhcp, models, monitor, netconf, preflight, recall, script, services, system, tftp
+from .api import connections, dashboard, devices, dhcp, files, models, monitor, netconf, preflight, recall, script, services, system, tftp
 from .state import AppState
 from .update_manager import UpdateManager
 from .ws import WSManager
@@ -79,7 +79,7 @@ def create_app(state=None):
     )
 
     for mod in (system, dashboard, preflight, services, devices, models, tftp, dhcp, monitor, script, netconf,
-                connections, recall):
+                connections, recall, files):
         app.include_router(mod.router)
 
     @app.get('/api/health')

@@ -30,7 +30,7 @@ if _ROOT not in sys.path:
 from backend.server import start          # noqa: E402
 from backend.state import AppState        # noqa: E402
 
-APP_TITLE = 'ZTP 部署工具 v2'
+APP_TITLE = 'ZTP'
 WEBVIEW2_URL = 'https://developer.microsoft.com/microsoft-edge/webview2/'
 # EdgeUpdate 里 WebView2 Runtime 的产品 GUID（按 per-machine WOW64 / per-machine / per-user 三处探）
 _WEBVIEW2_GUID = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'

@@ -400,6 +400,15 @@ button {
   color: var(--text-faint);
   font-size: 10.5px;
 }
+
+/* 顶栏版本号：常驻但克制，便于随时确认当前版本 */
+.ver-chip {
+  font-size: 11px;
+  color: var(--text-faint);
+  padding: 0 4px;
+  user-select: text;
+  white-space: nowrap;
+}
 .ws-chip {
   height: 30px;
   display: inline-flex;

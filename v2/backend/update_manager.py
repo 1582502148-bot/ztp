@@ -11,7 +11,7 @@ from pathlib import PurePosixPath
 import updater
 
 
-EXE_NAME = 'ZTP_Tool_v2.exe'
+EXE_NAME = 'ZTP_Tool.exe'
 
 
 class UpdateManager(object):

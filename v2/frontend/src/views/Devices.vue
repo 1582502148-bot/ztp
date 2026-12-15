@@ -1,11 +1,13 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
-import { NButton, NDropdown, NInput, NModal, NSelect, NTag, useDialog, useMessage } from 'naive-ui'
+import { computed, h, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { NButton, NDropdown, NInput, NModal, NSelect, useDialog, useMessage } from 'naive-ui'
 import { get, native, post, put } from '../api'
 import MonacoBox from '../components/MonacoBox.vue'
 import { useAppStore } from '../stores/app'
 
 const STATUS_TYPE = { 待开局: 'default', 已拉取配置: 'info', 升级中: 'warning', 已下发配置: 'success', 传输失败: 'error' }
+// 状态用纯文字着色（与型号页一致，不用胶囊标签）
+const STATUS_CLASS = { 待开局: 'idle', 已拉取配置: 'info', 升级中: 'warn', 已下发配置: 'ok', 传输失败: 'err' }
 const IMPORT_OPTIONS = [
   { label: '粘贴 SN 批量添加', key: 'paste' },
   { label: '从文件导入（xlsx/csv/json）', key: 'file' },
@@ -36,6 +38,13 @@ const cfgPath = ref('')
 const cfgContent = ref('')
 const cfgLoading = ref(false)
 const cfgSaving = ref(false)
+// 扫描 configuration：目录里的 cfg 文件名（去后缀）就是 SN，表里已有的自动跳过
+const scanOpen = ref(false)
+const scanning = ref(false)
+const scanItems = ref([])
+const scanDir = ref('')
+const scanSkipped = ref(0)
+const scanModel = ref('')
 
 let keySeq = 0
 const nextKey = () => `k${++keySeq}`
@@ -139,7 +148,7 @@ function onSnBlur(row) {
 async function save() {
   if (dupNames.size) {
     message.error(`设备名称重复：${[...dupNames].join('、')}`)
-    return
+    return false
   }
   const devices = {}
   for (const r of rows.value) {
@@ -157,14 +166,49 @@ async function save() {
       if (res.warnings?.length) message.warning(res.warnings[0])
       await load()
       await app.refreshOverview()
-    } else {
-      serverErrors.value = res.errors || [res.message]
+      return true
     }
+    serverErrors.value = res.errors || [res.message]
+    return false
   } catch (e) {
     message.error(e.message)
+    return false
   } finally {
     saving.value = false
   }
+}
+
+// 切走页面时如果设备表有未保存改动，问一句再走（否则新加的设备会直接丢）
+function confirmLeave() {
+  if (!dirty.value) return Promise.resolve(true)
+  return new Promise((resolve) => {
+    let settled = false
+    const finish = (ok) => {
+      if (settled) return
+      settled = true
+      dlg.destroy()
+      resolve(ok)
+    }
+    const dlg = dialog.warning({
+      title: '设备表有未保存的修改',
+      content: '直接离开会丢掉刚才添加或修改的设备。要保存后再离开吗？',
+      maskClosable: false,
+      closeOnEsc: false,
+      action: () => h('div', { class: 'leave-actions' }, [
+        h(NButton, { size: 'small', quaternary: true, onClick: () => finish(false) }, () => '取消'),
+        h(NButton, { size: 'small', secondary: true, onClick: () => finish(true) }, () => '不保存，直接离开'),
+        h(NButton, {
+          size: 'small',
+          type: 'primary',
+          loading: saving.value,
+          onClick: async () => {
+            if (await save()) finish(true)
+          },
+        }, () => '保存并离开'),
+      ]),
+      onClose: () => finish(false),
+    })
+  })
 }
 
 // 导入模板：桌面模式弹保存对话框直接落盘，浏览器模式走 Blob 下载
@@ -225,6 +269,54 @@ async function applyPaste() {
   }
 }
 
+// 扫描 configuration 目录：cfg 文件名即 SN，已存在的设备直接跳过
+async function scanConfig() {
+  scanning.value = true
+  try {
+    const res = await post('/api/devices/scan-config', {})
+    if (!res.ok) {
+      message.error(res.message)
+      return
+    }
+    const known = new Set(rows.value.map((r) => String(r.sn || '').toUpperCase()).filter(Boolean))
+    const fresh = (res.items || []).filter((it) => !known.has(it.sn.toUpperCase()))
+    scanDir.value = res.dir || ''
+    scanSkipped.value = (res.items || []).length - fresh.length
+    scanItems.value = fresh
+    scanModel.value = ''
+    scanOpen.value = true
+    if (!fresh.length) message.warning('configuration 里的配置都已存在设备表中，无需新增')
+  } catch (e) {
+    message.error(e.message)
+  } finally {
+    scanning.value = false
+  }
+}
+
+// 确认添加：设备名称 = SW-<SN 后 6 位>，配置文件用目录里的真实文件名，型号可留空（留空则不升级）
+function applyScan() {
+  const used = new Set(rows.value.map((r) => r.device_name).filter(Boolean))
+  const added = scanItems.value.map((it) => {
+    let name = `SW-${it.sn.slice(-6).toUpperCase()}`
+    let i = 1
+    while (used.has(name)) {
+      i += 1
+      name = `SW-${it.sn.slice(-6).toUpperCase()}_${i}`
+    }
+    used.add(name)
+    return {
+      _key: nextKey(), key: '', device_name: name, sn: it.sn,
+      model: scanModel.value || '', config_file: it.file,
+      version_file: '', patch_file: '', status: '待开局',
+      config_missing: false, version_missing: false, _new: true,
+    }
+  })
+  rows.value = [...added, ...rows.value]
+  markDirty()
+  scanOpen.value = false
+  message.success(`已添加 ${added.length} 台${scanModel.value ? `（型号 ${scanModel.value}）` : '（未选型号：只下发配置，不升级）'}，记得保存配置`)
+}
+
 function openConfigDir() {
   const bridge = native()
   if (bridge && bridge.open_path) bridge.open_path(configDir.value)
@@ -277,7 +369,11 @@ async function saveConfig(value) {
   }
 }
 
-onMounted(load)
+onMounted(async () => {
+  await load()
+  app.setLeaveGuard(confirmLeave)
+})
+onBeforeUnmount(() => app.clearLeaveGuard())
 </script>
 
 <template>
@@ -288,6 +384,7 @@ onMounted(load)
         <n-select v-model:value="statusFilter" :options="statusOptions" size="small" style="width: 130px" />
         <div class="grow" />
         <n-button size="small" type="primary" @click="addRow">+ 添加设备</n-button>
+        <n-button size="small" secondary :loading="scanning" @click="scanConfig">扫描 configuration</n-button>
         <n-dropdown :options="IMPORT_OPTIONS" trigger="click" @select="onImport">
           <n-button size="small" secondary>批量导入 ▾</n-button>
         </n-dropdown>
@@ -301,8 +398,8 @@ onMounted(load)
       </div>
 
       <div class="row small" style="margin-bottom: 10px; flex-wrap: wrap">
-        <n-tag v-if="missing.config" size="small" type="error">缺失配置 {{ missing.config }} 台</n-tag>
-        <n-tag v-if="missing.version" size="small" type="warning">缺失版本 {{ missing.version }} 台</n-tag>
+        <span v-if="missing.config" class="miss-sum err">缺失配置 {{ missing.config }} 台</span>
+        <span v-if="missing.version" class="miss-sum warn">缺失版本 {{ missing.version }} 台</span>
         <span v-if="!missing.config && !missing.version" class="faint">磁盘资产校验通过</span>
         <button class="link-btn" type="button" @click="openConfigDir">打开 configuration 目录</button>
       </div>
@@ -326,7 +423,7 @@ onMounted(load)
         <div v-for="r in filtered" :key="r._key" class="dev-row" :class="{ checked: selected.has(r._key) }">
           <span class="chk"><input type="checkbox" :checked="selected.has(r._key)" @change="toggleOne(r._key)" /></span>
           <n-input v-model:value="r.device_name" size="tiny" placeholder="设备名" @update:value="markDirty" />
-          <n-input v-model:value="r.sn" size="tiny" placeholder="SN" @blur="onSnBlur(r)" @update:value="markDirty" />
+          <n-input v-model:value="r.sn" size="tiny" class="sn-input" placeholder="SN" :title="r.sn" @blur="onSnBlur(r)" @update:value="markDirty" />
           <n-select
             v-model:value="r.model"
             :options="modelOptions"
@@ -337,14 +434,14 @@ onMounted(load)
           />
           <span class="cell-file">
             <n-input v-model:value="r.config_file" size="tiny" placeholder="SN.cfg" @update:value="markDirty" />
-            <n-tag v-if="r.config_missing" size="tiny" type="error" class="miss-tag">缺失配置</n-tag>
+            <span v-if="r.config_missing" class="miss-text err">缺失配置</span>
           </span>
           <span class="cell-file">
             <n-input v-model:value="r.version_file" size="tiny" placeholder="可留空" @update:value="markDirty" />
-            <n-tag v-if="r.version_missing" size="tiny" type="warning" class="miss-tag">缺失版本</n-tag>
+            <span v-if="r.version_missing" class="miss-text warn">缺失版本</span>
           </span>
           <n-input v-model:value="r.patch_file" size="tiny" placeholder="可留空" @update:value="markDirty" />
-          <span><n-tag size="tiny" :type="STATUS_TYPE[r.status] || 'default'">{{ r.status }}</n-tag></span>
+          <span class="status-text" :class="STATUS_CLASS[r.status] || 'idle'">{{ r.status }}</span>
           <span class="ops-cell">
             <button class="link-btn" type="button" title="在线编辑该设备的配置文件" @click="openConfig(r)">配置</button>
             <button class="link-btn danger" type="button" @click="removeRows([r])">删除</button>
@@ -392,6 +489,42 @@ onMounted(load)
         </div>
       </div>
     </n-modal>
+
+    <n-modal v-model:show="scanOpen" preset="card" title="扫描 configuration 自动建设备" style="width: 560px">
+      <div class="scan-body">
+        <div class="faint small mono ellipsis" :title="scanDir">{{ scanDir }}</div>
+        <div class="row small" style="flex-wrap: wrap">
+          <span>待新增 <b>{{ scanItems.length }}</b> 台</span>
+          <span v-if="scanSkipped" class="faint">· 跳过 {{ scanSkipped }} 个（SN 已在设备表中）</span>
+        </div>
+        <div class="scan-list mono small">
+          <div v-for="(it, i) in scanItems" :key="it.file" class="scan-item">
+            <span class="faint">{{ i + 1 }}</span>
+            <span>{{ it.sn }}</span>
+            <span class="faint">→ SW-{{ it.sn.slice(-6).toUpperCase() }} / {{ it.file }}</span>
+          </div>
+        </div>
+        <div class="df-block">
+          <label>统一型号（可留空）</label>
+          <n-select
+            v-model:value="scanModel"
+            :options="modelOptions"
+            size="small"
+            clearable
+            placeholder="留空 = 只下发配置、不升级版本"
+          />
+          <div class="faint small" style="margin-top: 6px">
+            设备名称取 SN 后 6 位（如 SW-L0004T），SN 取 cfg 文件名（去后缀），配置文件用真实文件名；不选型号则不做升级，直接开局
+          </div>
+        </div>
+        <div class="row" style="justify-content: flex-end">
+          <n-button size="small" quaternary @click="scanOpen = false">取消</n-button>
+          <n-button size="small" type="primary" :disabled="!scanItems.length" @click="applyScan">
+            添加 {{ scanItems.length }} 台
+          </n-button>
+        </div>
+      </div>
+    </n-modal>
   </div>
 </template>
 
@@ -401,15 +534,24 @@ onMounted(load)
   border-radius: 10px;
   overflow-x: auto;
 }
+/* 列宽/行高与「型号」页表格保持同一套度量，两个资产页看起来才是一致的 */
 .dev-row {
   display: grid;
-  grid-template-columns: 30px minmax(90px, 1fr) minmax(120px, 1.2fr) minmax(110px, 1fr) minmax(120px, 1.2fr) minmax(120px, 1.2fr) minmax(100px, 1fr) 82px 104px;
-  gap: 8px;
+  grid-template-columns: 36px minmax(110px, 1.1fr) minmax(155px, 1.45fr) minmax(90px, 0.9fr) minmax(165px, 1.5fr) minmax(140px, 1.3fr) minmax(90px, 0.8fr) 78px 90px;
+  gap: 10px;
   align-items: center;
-  padding: 6px 10px;
+  padding: 8px 12px;
   border-bottom: 1px dashed var(--line-soft);
   font-size: 12px;
-  min-width: 1020px;
+  min-width: 1180px;
+}
+/* 列多、SN 又长：编辑框字号调小，SN 列右对齐让尾部（后 6 位）默认可见 */
+.dev-row :deep(.n-input__input-el) {
+  font-size: 11px;
+  font-family: var(--mono);
+}
+.sn-input :deep(.n-input__input-el) {
+  text-align: right;
 }
 .dev-row.head {
   background: var(--elev-2);
@@ -432,7 +574,62 @@ onMounted(load)
 }
 .ops-cell {
   display: flex;
+  gap: 10px;
+}
+.leave-actions {
+  display: flex;
+  justify-content: flex-end;
   gap: 8px;
+}
+/* 状态与缺失提示都用纯文字着色（型号页不用胶囊标签） */
+.status-text {
+  font-size: 12px;
+}
+.status-text.idle {
+  color: var(--text-dim);
+}
+.status-text.info {
+  color: var(--brand);
+}
+.status-text.warn {
+  color: var(--warn);
+}
+.status-text.ok {
+  color: var(--ok);
+}
+.status-text.err {
+  color: var(--err);
+}
+.miss-text,
+.miss-sum {
+  font-size: 11px;
+  line-height: 1.4;
+}
+.miss-text.err,
+.miss-sum.err {
+  color: var(--err);
+}
+.miss-text.warn,
+.miss-sum.warn {
+  color: var(--warn);
+}
+.scan-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.scan-list {
+  max-height: 240px;
+  overflow-y: auto;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  padding: 6px 10px;
+}
+.scan-item {
+  display: grid;
+  grid-template-columns: 26px 200px minmax(0, 1fr);
+  gap: 8px;
+  padding: 3px 0;
 }
 .cfg-toolbar {
   display: flex;
@@ -442,9 +639,6 @@ onMounted(load)
 }
 .cfg-editor {
   height: 66vh;
-}
-.miss-tag {
-  align-self: flex-start;
 }
 .link-btn {
   background: none;

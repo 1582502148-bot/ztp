@@ -2,6 +2,7 @@ import Connections from './views/Connections.vue'
 import Dashboard from './views/Dashboard.vue'
 import Devices from './views/Devices.vue'
 import Dhcp from './views/Dhcp.vue'
+import Files from './views/Files.vue'
 import Models from './views/Models.vue'
 import Monitor from './views/Monitor.vue'
 import Netconf from './views/Netconf.vue'
@@ -30,6 +31,11 @@ export const routes = [
     path: '/monitor', group: '部署服务', title: '下发监控', icon: 'monitor',
     subtitle: '设备连接记录与下发状态',
     component: Monitor,
+  },
+  {
+    path: '/files', group: '部署服务', title: '部署文件', icon: 'folder',
+    subtitle: 'configuration / scripts / version 目录',
+    component: Files,
   },
   {
     path: '/devices', group: '资产', title: '设备', icon: 'devices',

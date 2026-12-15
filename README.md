@@ -49,6 +49,48 @@ python -m PyInstaller ZTP_Integrated_Tool_optimized.spec --noconfirm
 产物在 `dist/ZTP_Integrated_Tool.exe`；exe 所在目录即 TFTP 根目录，
 `scripts/ configuration/ version/ logs/` 会自动创建。
 
+## v2 桌面版（pywebview + FastAPI + Vue3）
+
+v2 与 v1 并存：v1 是 tkinter 单文件，v2 是「FastAPI 后端 + pywebview 窗口 + Vue3 前端」，
+后端只监听 `127.0.0.1`，前端产物由后端静态托管。
+
+```bat
+:: 1. 依赖（v1 用 requirements.txt，v2 用 requirements-v2.txt）
+pip install -r requirements-v2.txt
+
+:: 2. 前端必须先构建：v2/frontend/dist 不入库，不构建会打出白屏
+cd v2\frontend
+npm install
+npm run build
+cd ..\..
+
+:: 3. 源码运行
+python v2\desktop.py            :: 桌面窗口
+python v2\desktop.py --debug    :: 打开 devtools
+python v2\desktop.py --browser  :: 直接用系统浏览器（不启 pywebview）
+
+:: 4. 打包（onedir，产物是整个文件夹）
+python -m PyInstaller v2\build.spec --noconfirm
+```
+
+产物在 `dist/ZTP_Tool/`，`ZTP_Tool.exe` 必须连同 `_internal\` 一起分发。
+数据目录是 **exe 同目录**（首次运行自动创建 `configuration/ scripts/ version/ logs/`），
+所以分发前不要把带现场数据的 `ztp_config.json` 打进包里。
+
+### 自动构建与在线更新
+
+`.github/workflows/build-v2.yml` 在推 `v*` 标签时自动：构建前端 → PyInstaller 打包 →
+压缩为 `ZTP_Tool.zip` → 上传到该标签的 Release。
+
+程序内「检查更新」直接读 GitHub Release，因此发版时需满足：
+
+- 标签版本高于程序内版本号（`v2/backend/__init__.py` 的 `VERSION`，当前 `1.0.2`）；
+- Release 资产里要有名字含 `ztp_tool` 的 zip（`ZTP_Tool.zip`），解压后含
+  `ZTP_Tool.exe` 与 `_internal/`；
+- 仓库需为公开，否则匿名查询 Release 会 404。
+
+源码方式运行只能检查更新、不能自动替换：自动替换仅对打包后的 exe 生效。
+
 ## 回归测试
 
 ```bat

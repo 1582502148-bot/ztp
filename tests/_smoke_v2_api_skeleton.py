@@ -172,13 +172,13 @@ try:
     import updater
     check('S2 updater 提供 onedir 三函数', all(hasattr(updater, f) for f in
           ('current_app_dir', 'pick_dir_asset', 'build_dir_update_cmd', 'apply_dir_update')))
-    cmd = updater.build_dir_update_cmd(r'C:\App\ZTP_Tool_v2', r'C:\Temp\newpkg', 'ZTP_Tool_v2.exe', pid=1234)
+    cmd = updater.build_dir_update_cmd(r'C:\App\ZTP_Tool', r'C:\Temp\newpkg', 'ZTP_Tool.exe', pid=1234)
     check('S2 目录更新脚本含 robocopy 与回滚', 'robocopy' in cmd and ':rollback' in cmd
-          and 'ZTP_Tool_v2.exe' in cmd and '_internal.old' in cmd)
+          and 'ZTP_Tool.exe' in cmd and '_internal.old' in cmd)
     check('S2 目录更新脚本等旧进程退出后启动新 exe', 'tasklist' in cmd and 'start' in cmd)
-    name, url = updater.pick_dir_asset([{'name': 'ZTP_Tool_v2.zip', 'browser_download_url': 'u1'},
+    name, url = updater.pick_dir_asset([{'name': 'ZTP_Tool.zip', 'browser_download_url': 'u1'},
                                         {'name': 'ZTP_Integrated_Tool.exe', 'browser_download_url': 'u2'}])
-    check('S2 目录资产优先选 v2 zip', name == 'ZTP_Tool_v2.zip' and url == 'u1')
+    check('S2 目录资产优先选目录 zip', name == 'ZTP_Tool.zip' and url == 'u1')
     check('S2 源码模式 current_app_dir 为 None', updater.current_app_dir() is None)
     check('S2 正式版高于同核心 alpha', updater.is_newer('2.0.0', '2.0.0-alpha.1') is True)
     check('S2 预发布序号与阶段可比较', updater.is_newer('2.0.0-alpha.2', '2.0.0-alpha.1') is True
@@ -348,11 +348,11 @@ try:
         updater.fetch_latest_release = lambda *a, **kw: {
             'version': '9.9.0', 'tag': 'v9.9.0', 'name': 'v9.9.0', 'notes': 'mock update',
             'url': 'https://example.invalid/release', 'published_at': '2026-12-15',
-            'assets': [{'name': 'ZTP_Tool_v2.zip', 'browser_download_url': 'https://example.invalid/v2.zip'}],
+            'assets': [{'name': 'ZTP_Tool.zip', 'browser_download_url': 'https://example.invalid/app.zip'}],
         }
         res = http_json(base + '/api/system/update/check', 'POST', {})
         check('S3 检查发现新版并选择 v2 zip', res['phase'] == 'available' and res['has_update'] is True
-              and res['release']['asset_name'] == 'ZTP_Tool_v2.zip', res)
+              and res['release']['asset_name'] == 'ZTP_Tool.zip', res)
         res = http_json(base + '/api/system/update/download', 'POST', {})
         check('S3 源码模式拒绝自动下载替换', res['ok'] is False and '源码' in res['message'], res['message'])
 
@@ -362,7 +362,7 @@ try:
 
         def fake_download(url, dest, progress=None, **kwargs):
             with zipfile.ZipFile(dest, 'w') as zf:
-                zf.writestr('ZTP_Tool_v2/' + UPDATE_EXE, b'MZ' + b'\0' * 70000)
+                zf.writestr('ZTP_Tool/' + UPDATE_EXE, b'MZ' + b'\0' * 70000)
                 zf.writestr('ZTP_Tool_v2/_internal/backend/app.py', '# mock\n')
             if progress:
                 progress(70002, 70002)

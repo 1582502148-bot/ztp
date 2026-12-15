@@ -271,12 +271,12 @@ def current_app_dir():
 def pick_dir_asset(assets):
     """从 release assets 里挑 onedir 目录包（.zip）。
 
-    与 pick_exe_asset（v1 单 exe）并存：v2 产物是 ZTP_Tool_v2.zip（含 exe + _internal）。
+    与 pick_exe_asset（v1 单 exe）并存：v2 产物是 ZTP_Tool.zip（含 exe + _internal）。
     返回 (name, url) 或 (None, None)。
     """
     for a in assets or []:
         name = (a.get('name') or '')
-        if name.lower().endswith('.zip') and 'v2' in name.lower():
+        if name.lower().endswith('.zip') and 'ztp_tool' in name.lower():
             return name, a.get('browser_download_url')
     for a in assets or []:
         name = (a.get('name') or '')
