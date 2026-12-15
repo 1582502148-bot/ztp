@@ -19,7 +19,9 @@ import sys
 import urllib.request
 
 DEFAULT_REPO = '1582502148-bot/ztp'
+GITEE_REPO = 'fan-the-young/ztp'
 API_LATEST = 'https://api.github.com/repos/{repo}/releases/latest'
+GITEE_API_LATEST = 'https://gitee.com/api/v5/repos/{repo}/releases/latest'
 USER_AGENT = 'ZTP-Integrated-Tool-Updater'
 
 
@@ -94,19 +96,8 @@ def pick_exe_asset(assets):
     return best.get('name'), best.get('browser_download_url')
 
 
-def fetch_latest_release(repo=DEFAULT_REPO, timeout=8):
-    """查最新 Release，返回 dict(version, tag, name, notes, url, exe_name, exe_url, published_at)。
-
-    失败一律抛 UpdateError（调用方负责提示），不返回半成品。
-    """
-    req = urllib.request.Request(
-        API_LATEST.format(repo=repo),
-        headers={'Accept': 'application/vnd.github+json', 'User-Agent': USER_AGENT})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode('utf-8', 'replace'))
-    except Exception as e:
-        raise UpdateError('无法访问 GitHub（%s）' % e)
+def _release_from_payload(data, source):
+    """把 GitHub / Gitee 的 Release JSON 归一成同一个结构（资产字段两边同名）。"""
     if not isinstance(data, dict) or data.get('message'):
         raise UpdateError('仓库没有可用的 Release：%s' % (data or {}).get('message', '未知响应'))
     tag = data.get('tag_name') or ''
@@ -119,9 +110,61 @@ def fetch_latest_release(repo=DEFAULT_REPO, timeout=8):
         'url': data.get('html_url') or '',
         'exe_name': exe_name,
         'exe_url': exe_url,
-        'published_at': data.get('published_at') or '',
+        'published_at': data.get('published_at') or data.get('created_at') or '',
         'assets': data.get('assets') or [],
+        'source': source,
     }
+
+
+def _fetch_github(timeout, repo=DEFAULT_REPO):
+    req = urllib.request.Request(
+        API_LATEST.format(repo=repo),
+        headers={'Accept': 'application/vnd.github+json', 'User-Agent': USER_AGENT})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode('utf-8', 'replace'))
+    except Exception as e:
+        raise UpdateError('无法访问 GitHub（%s）' % e)
+    return _release_from_payload(data, 'GitHub')
+
+
+def _fetch_gitee(timeout, repo=GITEE_REPO):
+    req = urllib.request.Request(
+        GITEE_API_LATEST.format(repo=repo),
+        headers={'Accept': 'application/json', 'User-Agent': USER_AGENT})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode('utf-8', 'replace'))
+    except Exception as e:
+        raise UpdateError('无法访问 Gitee（%s）' % e)
+    info = _release_from_payload(data, 'Gitee')
+    info['url'] = info['url'] or 'https://gitee.com/%s/releases' % repo
+    return info
+
+
+def fetch_latest_release(repo=DEFAULT_REPO, timeout=8, source='github'):
+    """查最新 Release，返回 dict(version, tag, name, notes, url, exe_name, exe_url, published_at, assets, source)。
+
+    source='github'（默认，保持旧调用方不变）或 'gitee'。失败一律抛 UpdateError。
+    """
+    if source == 'gitee':
+        return _fetch_gitee(timeout, GITEE_REPO)
+    return _fetch_github(timeout, repo)
+
+
+def fetch_latest_release_any(timeout=6):
+    """先 GitHub、失败再 Gitee（国内直连 GitHub 常超时）。
+
+    两边都失败时抛 UpdateError，把两个源的原因都带上，方便判断是网络还是没发版。
+    """
+    errors = []
+    for label, fn in (('GitHub', lambda: _fetch_github(timeout)),
+                      ('Gitee', lambda: _fetch_gitee(timeout))):
+        try:
+            return fn()
+        except Exception as e:
+            errors.append('%s：%s' % (label, e))
+    raise UpdateError('；'.join(errors) or '所有更新源都不可用')
 
 
 def download_file(url, dest, progress=None, timeout=30, chunk=262144):

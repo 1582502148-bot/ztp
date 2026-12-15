@@ -135,7 +135,7 @@ onBeforeUnmount(() => {
 
       <div v-if="state.phase === 'checking'" class="checking">
         <n-spin size="small" />
-        <span>正在查询 GitHub Releases…</span>
+        <span>正在查询更新源（GitHub → Gitee）…</span>
       </div>
       <n-alert v-else-if="state.phase === 'latest'" type="success" :show-icon="false">
         当前已是最新版本。
@@ -148,10 +148,11 @@ onBeforeUnmount(() => {
         <div class="release-head">
           <div>
             <div class="release-name">{{ release.name || `v${release.version}` }}</div>
-            <div v-if="publishedAt" class="faint small">发布于 {{ publishedAt }}</div>
+            <div v-if="publishedAt" class="faint small">
+              发布于 {{ publishedAt }}<span v-if="release.source"> · 来源 {{ release.source }}</span>
+            </div>
           </div>
-          <span v-if="release.asset_name" class="faint small mono">{{ release.asset_name }}</span>
-        </div>
+          <span v-if="release.asset_name" class="faint small mono">{{ release.asset_name }}</span>        </div>
         <pre v-if="release.notes" class="release-notes">{{ release.notes }}</pre>
 
         <n-alert v-if="!state.can_apply" type="info" :show-icon="false" class="update-alert">

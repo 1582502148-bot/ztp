@@ -59,11 +59,11 @@ class UpdateManager(object):
             self._release = None
             self._has_update = False
             self._error = ''
-            self._message = '正在查询 GitHub Releases…'
+            self._message = '正在查询更新源（GitHub → Gitee）…'
             self._done = 0
             self._total = 0
         try:
-            info = updater.fetch_latest_release()
+            info = updater.fetch_latest_release_any(timeout=6)
             asset_name, asset_url = updater.pick_dir_asset(info.get('assets'))
             release = {
                 'version': info.get('version') or '',
@@ -74,6 +74,7 @@ class UpdateManager(object):
                 'published_at': info.get('published_at') or '',
                 'asset_name': asset_name or '',
                 'asset_url': asset_url or '',
+                'source': info.get('source') or 'GitHub',
             }
             has_update = updater.is_newer(release['version'], self.current_version)
         except Exception as e:

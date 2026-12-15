@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { NDropdown, useMessage } from 'naive-ui'
 import Icon from '../components/Icon.vue'
 import ServicePill from '../components/ServicePill.vue'
@@ -33,6 +33,18 @@ const tools = computed(() => [
   { type: 'divider', key: 'd1' },
   { label: '重新检测部署预检', key: 'recheck' },
 ])
+
+// 启动后静默查一次更新：只有「打包运行 + 发现新版」才弹窗，源码模式/网络失败都不打扰
+onMounted(() => {
+  setTimeout(async () => {
+    try {
+      const res = await post('/api/system/update/check', {})
+      if (res && res.has_update && res.can_apply) updateOpen.value = true
+    } catch (e) {
+      /* 自动检查失败保持静默，用户仍可从菜单手动检查 */
+    }
+  }, 8000)
+})
 
 async function onSelect(key) {
   if (key === 'theme') {
