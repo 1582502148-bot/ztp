@@ -8,11 +8,11 @@ const app = useAppStore()
 
 <template>
   <aside class="sidebar" :class="{ collapsed: app.collapsed }">
-    <div class="brand" :title="`ZTP 部署工具 v${app.info?.version || '1.0.2'}`">
+    <div class="brand" :title="`ZTP 部署工具 v${app.info?.version || '1.0.3'}`">
       <div class="brand-mark">Z</div>
       <div v-if="!app.collapsed" class="brand-text">
         <div class="brand-name">ZTP 部署工具</div>
-        <div class="brand-tag">v{{ app.info?.version || '1.0.2' }}</div>
+        <div class="brand-tag">v{{ app.info?.version || '1.0.3' }}</div>
       </div>
     </div>
 

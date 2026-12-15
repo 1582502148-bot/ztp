@@ -20,7 +20,7 @@ const message = useMessage()
 const updateOpen = ref(false)
 const logOpen = ref(false)
 
-const version = computed(() => `v${app.info?.version || '1.0.2'}`)
+const version = computed(() => `v${app.info?.version || '1.0.3'}`)
 const tools = computed(() => [
   { label: `当前版本 ${version.value}`, key: 'version', disabled: true },
   { label: '检查更新', key: 'update' },
