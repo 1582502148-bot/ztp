@@ -89,10 +89,14 @@ def set_window_theme(window, dark=True):
 class NativeBridge(object):
     """暴露给前端的原生能力（window.pywebview.api.*），只做对话框与资源管理器。"""
 
-    def __init__(self):
+    def __init__(self, state=None, handle=None):
         self.window = None
         self.base_url = ''
         self.dark = False
+        # 给 quit() 用：更新时必须先停服务再关窗口，否则非守护线程会拖住进程，
+        # 导致 update.cmd 等 60 秒后才替换、且文件仍被占用而拷不全。
+        self._state = state
+        self._handle = handle
 
     def popout(self, path='/monitor', title='ZTP · 下发监控'):
         """把某个页面弹成独立窗口（监控/NETCONF 需要宽屏时用）。
@@ -160,10 +164,28 @@ class NativeBridge(object):
         return False
 
     def quit(self):
+        # 手动退出路径（更新替换 / 设置菜单退出）：先停网络服务与后端，再销毁窗口。
+        # window.destroy() 不会触发 closing 事件，所以这里必须显式做一次清理。
         try:
-            self.window.destroy()
-        except Exception:
-            pass
+            if self._state is not None:
+                try:
+                    self._state.stop_tftp()
+                except Exception:
+                    pass
+                try:
+                    self._state.stop_dhcp()
+                except Exception:
+                    pass
+            if self._handle is not None:
+                try:
+                    self._handle.stop()
+                except Exception:
+                    pass
+        finally:
+            try:
+                self.window.destroy()
+            except Exception:
+                pass
 
 
 # ------------------------------------------------------------------ WebView2 引导
@@ -276,7 +298,7 @@ def main():
     global webview
     import webview  # noqa: F401  (NativeBridge 在方法里用到这个模块级名字)
 
-    bridge = NativeBridge()
+    bridge = NativeBridge(state=state, handle=handle)
     window = webview.create_window(APP_TITLE, handle.base_url, width=1440, height=900,
                                    min_size=(1180, 720), background_color='#0f1115')
     bridge.window = window

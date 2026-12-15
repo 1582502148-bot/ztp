@@ -347,22 +347,25 @@ def build_dir_update_cmd(app_dir, new_dir, exe_name, pid=0):
         'set "N=@REPL_NEW@"\r\n'
         'set "E=@REPL_EXE@"\r\n'
         'set "P=@REPL_PID@"\r\n'
-        'rem 1) 等旧进程退出：每 1 秒探一次，最多 60 次\r\n'
-        'for /l %%i in (1,1,60) do (\r\n'
+        'rem 1) 等旧进程退出：每 1 秒探一次，最多 30 次（30 秒），超时强杀\r\n'
+        'for /l %%i in (1,1,30) do (\r\n'
         '  tasklist /fi "PID eq %P%" 2>nul | find "%P%" >nul\r\n'
         '  if errorlevel 1 goto swap\r\n'
         '  ping -n 2 -w 1000 127.0.0.1 >nul\r\n'
         ')\r\n'
+        'taskkill /F /PID %P% >nul 2>&1\r\n'
+        'ping -n 3 -w 1000 127.0.0.1 >nul\r\n'
         ':swap\r\n'
         'rem 2) 旧件改名备份（_internal 与 exe 分开处理）\r\n'
         'if exist "%D%\\_internal.old" rmdir /s /q "%D%\\_internal.old" >nul 2>&1\r\n'
         'if exist "%D%\\_internal" move /y "%D%\\_internal" "%D%\\_internal.old" >nul 2>&1\r\n'
         'if exist "%D%\\%E%.old" del /f /q "%D%\\%E%.old" >nul 2>&1\r\n'
         'if exist "%D%\\%E%" move /y "%D%\\%E%" "%D%\\%E%.old" >nul 2>&1\r\n'
-        'rem 3) 新件就位：robocopy 递归整目录（/e 含空目录，/nfl /ndl 静默）\r\n'
-        'robocopy "%N%\\_internal" "%D%\\_internal" /e /nfl /ndl /njh /njs >nul 2>&1\r\n'
+        'rem 3) 新件就位：robocopy 递归整目录，失败重试 2 次每次等 2 秒\r\n'
+        'robocopy "%N%\\_internal" "%D%\\_internal" /e /r:2 /w:2 /nfl /ndl /njh /njs >nul 2>&1\r\n'
+        'set RC=%ERRORLEVEL%\r\n'
         'copy /y "%N%\\%E%" "%D%\\%E%" >nul 2>&1\r\n'
-        'rem 4) 校验：exe 或 _internal 没就位则回滚\r\n'
+        'rem 4) 校验：exe 或 _internal 没就位则回滚（robocopy 1/2/3 也视为成功）\r\n'
         'if not exist "%D%\\%E%" goto rollback\r\n'
         'if not exist "%D%\\_internal" goto rollback\r\n'
         'goto launch\r\n'
@@ -370,12 +373,14 @@ def build_dir_update_cmd(app_dir, new_dir, exe_name, pid=0):
         'if exist "%D%\\_internal" rmdir /s /q "%D%\\_internal" >nul 2>&1\r\n'
         'if exist "%D%\\_internal.old" move /y "%D%\\_internal.old" "%D%\\_internal" >nul 2>&1\r\n'
         'if exist "%D%\\%E%.old" move /y "%D%\\%E%.old" "%D%\\%E%" >nul 2>&1\r\n'
+        'rem 回滚后把旧版重新拉起来，避免用户面对一个没反应的桌面\r\n'
+        'start "" /D "%D%" "%D%\\%E%"\r\n'
         'goto cleanup\r\n'
         ':launch\r\n'
-        'rem 5) 清理备份并启动新版本\r\n'
+        'rem 5) 清理备份并启动新版本（/D 指定工作目录，相对资源才能找到）\r\n'
         'if exist "%D%\\_internal.old" rmdir /s /q "%D%\\_internal.old" >nul 2>&1\r\n'
         'if exist "%D%\\%E%.old" del /f /q "%D%\\%E%.old" >nul 2>&1\r\n'
-        'start "" "%D%\\%E%"\r\n'
+        'start "" /D "%D%" "%D%\\%E%"\r\n'
         ':cleanup\r\n'
         'rem 6) 删除解压出来的新目录与脚本自身\r\n'
         'rmdir /s /q "%N%" >nul 2>&1\r\n'
@@ -404,9 +409,11 @@ def apply_dir_update(app_dir, new_dir, exe_name, pid=0):
         with open(cmd_path, 'w', encoding='gbk', errors='replace', newline='') as f:
             f.write(body)
     try:
+        # 只隐藏控制台，不用 DETACHED_PROCESS（部分 Windows 环境下分离进程会让
+        # 后续的 start 起不来或拿不到窗口）。CREATE_NO_WINDOW 已足够隐蔽。
         flags = 0
         if os.name == 'nt':
-            flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0) | getattr(subprocess, 'DETACHED_PROCESS', 0)
+            flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
         subprocess.Popen(['cmd', '/c', cmd_path], cwd=app_dir,
                          creationflags=flags, close_fds=True)
     except Exception as e:
