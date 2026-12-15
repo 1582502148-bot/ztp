@@ -720,7 +720,7 @@ class AppState(object):
             pairs.append({'sn': sn, 'file': name})
         if not pairs:
             return {'ok': False, 'dir': path, 'items': [], 'count': 0,
-                    'message': 'configuration 目录里没有 .cfg/.txt 配置：%s' % path}
+                    'message': '配置目录里没有 .cfg/.txt 配置：%s' % path}
         return {'ok': True, 'dir': path, 'items': pairs, 'count': len(pairs),
                 'message': '扫描到 %d 个配置文件' % len(pairs)}
 

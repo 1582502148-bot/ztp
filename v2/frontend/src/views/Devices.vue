@@ -285,7 +285,7 @@ async function scanConfig() {
     scanItems.value = fresh
     scanModel.value = ''
     scanOpen.value = true
-    if (!fresh.length) message.warning('configuration 里的配置都已存在设备表中，无需新增')
+    if (!fresh.length) message.warning('配置目录里的配置都已存在设备表中，无需新增')
   } catch (e) {
     message.error(e.message)
   } finally {
@@ -384,7 +384,7 @@ onBeforeUnmount(() => app.clearLeaveGuard())
         <n-select v-model:value="statusFilter" :options="statusOptions" size="small" style="width: 130px" />
         <div class="grow" />
         <n-button size="small" type="primary" @click="addRow">+ 添加设备</n-button>
-        <n-button size="small" secondary :loading="scanning" @click="scanConfig">扫描 configuration</n-button>
+        <n-button size="small" secondary :loading="scanning" @click="scanConfig">扫描配置目录</n-button>
         <n-dropdown :options="IMPORT_OPTIONS" trigger="click" @select="onImport">
           <n-button size="small" secondary>批量导入 ▾</n-button>
         </n-dropdown>
@@ -490,7 +490,7 @@ onBeforeUnmount(() => app.clearLeaveGuard())
       </div>
     </n-modal>
 
-    <n-modal v-model:show="scanOpen" preset="card" title="扫描 configuration 自动建设备" style="width: 560px">
+    <n-modal v-model:show="scanOpen" preset="card" title="扫描配置目录自动建设备" style="width: 560px">
       <div class="scan-body">
         <div class="faint small mono ellipsis" :title="scanDir">{{ scanDir }}</div>
         <div class="row small" style="flex-wrap: wrap">
