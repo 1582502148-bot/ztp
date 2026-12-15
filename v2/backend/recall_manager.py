@@ -126,6 +126,20 @@ class RecallManager(object):
         self.save(cfg)
         return {'ok': True, 'message': '已保存 %s 的回采凭据' % name}
 
+    def reveal_pwd(self, name):
+        """按需回显单台设备的 SSH 密码。
+
+        列表接口仍只给 has_pwd 布尔值，只有在界面上点「小眼睛」时才单独取一次明文，
+        避免整表密码一次性下发到前端。
+        """
+        if name not in self.state.devices:
+            return {'ok': False, 'pwd': '', 'message': '设备不存在：%s' % name}
+        cred = (self.load()['creds'].get(name) or {})
+        pwd = cred.get('pwd') or ''
+        if not pwd:
+            return {'ok': False, 'pwd': '', 'message': '%s 还没有保存密码' % name}
+        return {'ok': True, 'pwd': pwd, 'message': ''}
+
     def _issued_path(self, dev):
         """下发配置路径——比对 / 凭据提取 / IP候选 的唯一入口（与 v1 同口径）。
 

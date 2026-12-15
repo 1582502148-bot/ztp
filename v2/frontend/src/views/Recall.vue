@@ -26,6 +26,8 @@ const diffDevice = ref('')
 const diffData = ref({ issued: '', running: '', result: null })
 const sideBySide = ref(true)
 const pwdDraft = ref({})
+const pwdShown = ref({})
+const pwdReal = ref({})
 const autoRunning = ref(false)
 const autoCounts = ref({ probing: 0, pending: 0, done: 0, failed: 0 })
 const extracting = ref(false)
@@ -92,7 +94,40 @@ async function saveDevice(d) {
   message[res.ok ? 'success' : 'error'](res.message)
   if (res.ok) {
     pwdDraft.value[d.device_name] = ''
+    pwdShown.value[d.device_name] = false
+    pwdReal.value[d.device_name] = ''
     await load()
+  }
+}
+
+// 密码框显示值：手输草稿优先；点开小眼睛后显示后端回显的明文；否则显示掩码
+function pwdValue(d) {
+  const draft = pwdDraft.value[d.device_name]
+  if (draft) return draft
+  if (pwdShown.value[d.device_name]) return pwdReal.value[d.device_name] ?? ''
+  return d.has_pwd ? '••••••••' : ''
+}
+
+async function togglePwd(d) {
+  const name = d.device_name
+  if (pwdShown.value[name]) {
+    pwdShown.value = { ...pwdShown.value, [name]: false }
+    return
+  }
+  if (!d.has_pwd && !pwdDraft.value[name]) {
+    message.warning(`${name} 还没有保存密码`)
+    return
+  }
+  try {
+    const res = await get(`/api/recall/device/secret?device=${encodeURIComponent(name)}`)
+    if (!res.ok) {
+      message.warning(res.message || '读取密码失败')
+      return
+    }
+    pwdReal.value = { ...pwdReal.value, [name]: res.pwd }
+    pwdShown.value = { ...pwdShown.value, [name]: true }
+  } catch (e) {
+    message.error(e.message)
   }
 }
 
@@ -263,14 +298,25 @@ onMounted(() => {
           <n-input v-model:value="d.ip" size="tiny" placeholder="管理IP" @blur="saveDevice(d)" />
           <n-input v-model:value="d.user" size="tiny" placeholder="账号" @blur="saveDevice(d)" />
           <n-input
-            :value="pwdDraft[d.device_name] ?? (d.has_pwd ? '••••••••' : '')"
-            type="password"
+            :value="pwdValue(d)"
+            :type="pwdShown[d.device_name] ? 'text' : 'password'"
             size="tiny"
             placeholder="密码"
-            show-password-on="click"
             @update:value="(v) => { pwdDraft[d.device_name] = v }"
             @blur="saveDevice(d)"
-          />
+          >
+            <template #suffix>
+              <button
+                class="eye-btn"
+                type="button"
+                :title="pwdShown[d.device_name] ? '隐藏密码' : '查看密码'"
+                @mousedown.prevent
+                @click="togglePwd(d)"
+              >
+                <Icon :name="pwdShown[d.device_name] ? 'eye-off' : 'eye'" :size="13" />
+              </button>
+            </template>
+          </n-input>
           <span class="diff-cell">
             <button v-if="d.result" class="link-btn" type="button" @click="openDiff(d)">{{ diffSummary(d) }}</button>
             <span v-else class="faint small">—</span>
@@ -367,6 +413,20 @@ onMounted(() => {
 }
 .cfg-field :deep(.n-input-number) {
   width: 100%;
+}
+.eye-btn {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--text-faint);
+  cursor: pointer;
+}
+.eye-btn:hover {
+  color: var(--brand);
 }
 .cfg-wide {
   grid-column: 1 / -1;

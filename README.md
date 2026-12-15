@@ -4,6 +4,18 @@ H3C 交换机零配置部署（ZTP）桌面工具：Windows PC 内置 TFTP / DHC
 配合汇聚交换机 DHCP，让新设备上电后自动拉取引导脚本、配置与版本文件完成开局，
 再通过 SSH 自动回采配置做漏刷比对。
 
+## 下载即用（不需要构建）
+
+不是开发者、只想直接用的话，**不要下「Code → Download ZIP」**（那是源码，里面没有 exe），
+请到 Releases 页下载打包好的目录包：
+
+- GitHub：https://github.com/1582502148-bot/ztp/releases/latest
+- Gitee：https://gitee.com/fan-the-young/ztp/releases
+
+下载 `ZTP_Tool.zip` → 解压到任意可写目录 → 双击 `ZTP_Tool.exe`。
+整个文件夹要保持完整（`ZTP_Tool.exe` 与 `_internal\` 不能分开），首次运行会自动创建
+`configuration\ scripts\ version\ logs\`。当前版本号在窗口右上角显示。
+
 ## 环境要求
 
 - Windows 10 / 11

@@ -16,6 +16,11 @@ def settings(request: Request, body: dict):
     return request.app.state.ztp.recall.update_settings(body or {})
 
 
+@router.get('/device/secret')
+def device_secret(request: Request, device: str = ''):
+    return request.app.state.ztp.recall.reveal_pwd(device)
+
+
 @router.put('/device')
 def device(request: Request, body: dict):
     body = body or {}
