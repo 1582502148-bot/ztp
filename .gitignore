@@ -44,3 +44,7 @@ docs/*.pdf
 .trae/
 .vscode/
 .idea/
+
+# ---------- v2 前端 ----------
+node_modules/
+v2/frontend/dist/

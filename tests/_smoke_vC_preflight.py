@@ -26,6 +26,9 @@ def check(name, cond, detail=''):
 
 SRC = io.open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                            'ztp_integrated_tool.py'), encoding='utf-8', newline='').read()
+# v2 起 7 条判定搬到 deploy_preflight.py，文案断言改指实现模块
+PRE_SRC = io.open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                               'deploy_preflight.py'), encoding='utf-8', newline='').read()
 
 # ---------------------------------------------------------------- 静态断言
 check('静态：预检方法组存在',
@@ -39,9 +42,9 @@ check('静态：预检面板插入在下半区之前（pack 顺序）',
 check('静态：自动检测挂 after', 'self.root.after(250, self.run_deploy_preflight)' in SRC)
 check('静态：问候语已改「部署概览」', 'text="部署概览"' in SRC
       and '晚上好，小范' not in SRC)
-check('静态：option66 假成功提示在文案里', '假成功 404' in SRC)
-check('静态：bootfile 提示在文案里', 'bootfile-name 必须与工具一致' in SRC)
-check('静态：端口占用提示在文案里', '已被其他程序占用' in SRC)
+check('静态：option66 假成功提示在文案里', '假成功 404' in PRE_SRC)
+check('静态：bootfile 提示在文案里', 'bootfile-name 必须与工具一致' in PRE_SRC)
+check('静态：端口占用提示在文案里', '已被其他程序占用' in PRE_SRC)
 check('静态：7 行占位', 'for _i in range(7):' in SRC)
 check('静态：无裸 LF（纯 CRLF）', SRC.count('\n') == SRC.count('\r\n'))
 

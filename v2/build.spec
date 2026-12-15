@@ -1,0 +1,116 @@
+# -*- mode: python ; coding: utf-8 -*-
+# ZTP Tool v2 打包配置（PyInstaller 6.x，onedir 目录形态）
+#
+# 与 v1（onefile 单 exe）的关键差异
+# ----------------------------------
+#   · onedir：启动不必每次解压到临时目录，秒开；更新走「整目录替换」而非单 exe 替换。
+#   · 数据目录 = exe 同目录（ztp_config.json / configuration / version / logs / recall_*），
+#     由 backend/__init__.py 的 APP_ROOT 在 frozen 下指向 sys.executable 所在目录；
+#     所以 ztp_config.json 绝不能作为 datas 打进包（会被只读 _MEIPASS 抢走）。
+#   · frontend/dist 作为资源打进 _MEIPASS/frontend/dist，由后端做静态托管。
+#   · 不收集 tkinter（v2 用 pywebview，不再需要 v1 的 Tk 界面）。
+#
+# 用法（在仓库根目录执行）：
+#     pyinstaller v2/build.spec --clean --noconfirm
+# 产物：dist/ZTP_Tool_v2/ZTP_Tool_v2.exe（整个目录一起分发）
+
+import os
+
+ROOT = os.path.dirname(os.path.abspath(SPECPATH))  # SPECPATH = v2/ 目录，其父即仓库根
+
+block_cipher = None
+
+excluded_modules = [
+    'tkinter', '_tkinter',
+    'numpy', 'pandas', 'scipy', 'matplotlib', 'PIL', 'Pillow',
+    'pytest', 'unittest', 'coverage', 'mypy', 'IPython', 'jupyter', 'notebook',
+    'PyQt5', 'PyQt6', 'PySide2', 'PySide6', 'wx', 'kivy',
+    'docx', 'openpyxl', 'xlrd', 'xlwt', 'pdfplumber', 'PyPDF2',
+    'lxml', 'bs4',
+]
+
+hidden = [
+    # v2 后端包与 API 子模块
+    'backend', 'backend.app', 'backend.state', 'backend.server', 'backend.ws', 'backend.nets',
+    'backend.dhcp_tracker', 'backend.netconf_manager', 'backend.recall_manager', 'backend.update_manager',
+    'backend.api', 'backend.api.system', 'backend.api.dashboard', 'backend.api.preflight',
+    'backend.api.services', 'backend.api.devices', 'backend.api.models', 'backend.api.tftp',
+    'backend.api.dhcp', 'backend.api.monitor', 'backend.api.script', 'backend.api.netconf',
+    'backend.api.connections', 'backend.api.recall',
+    # 仓库根业务模块（v1/v2 共用）
+    'bus', 'tftp_service', 'dhcp_service', 'device_assets', 'deploy_preflight',
+    'xlsx_io', 'model_store', 'ztp_script_integration', 'netconf_client', 'ztp_recall',
+    'auto_recall', 'updater',
+    # FastAPI / ASGI 链路（uvicorn 动态 import，必须显式收集）
+    'fastapi', 'starlette', 'starlette.concurrency', 'pydantic', 'pydantic_core',
+    'anyio', 'anyio._backends._asyncio', 'sniffio', 'h11', 'httptools',
+    'uvicorn', 'uvicorn.loops.auto', 'uvicorn.loops.asyncio',
+    'uvicorn.protocols.http.h11_impl', 'uvicorn.protocols.http.httptools_impl',
+    'uvicorn.protocols.websockets.websockets_impl', 'uvicorn.protocols.websockets.wsproto_impl',
+    'uvicorn.lifespan.on', 'uvicorn.lifespan.off', 'uvicorn.logging',
+    'websockets', 'websockets.legacy', 'websockets.legacy.server',
+    # pywebview（Windows：WebView2 + winforms）
+    'webview', 'webview.platforms.winforms', 'webview.platforms.edgechromium',
+    'webview.platforms.mshtml', 'webview.js', 'webview.util',
+    'pythonnet', 'clr_loader',
+    # paramiko（NETCONF / SSH 回采）
+    'paramiko', 'paramiko.transport', 'paramiko.channel', 'paramiko.client',
+    'paramiko.ssh_exception', 'paramiko._winapi', 'paramiko.win_pageant', 'paramiko.win_openssh',
+    'bcrypt', 'nacl', 'nacl.bindings', 'cryptography',
+    'cryptography.hazmat', 'cryptography.hazmat.bindings', 'cryptography.hazmat.bindings._rust',
+    'cryptography.hazmat.primitives.serialization', '_cffi_backend',
+    # 网卡枚举
+    'psutil',
+    # stdlib：frozen 下 socket/ssl 链路隐式需要
+    'encodings.idna', 'encodings.punycode', 'encodings.utf_8', 'encodings.ascii',
+]
+
+a = Analysis(
+    [os.path.join(ROOT, 'v2', 'desktop.py')],
+    pathex=[ROOT, os.path.join(ROOT, 'v2')],
+    binaries=[],
+    datas=[
+        # 前端产物 → _MEIPASS/frontend/dist（只读资源，由后端托管）
+        (os.path.join(ROOT, 'v2', 'frontend', 'dist'), 'frontend/dist'),
+        # 窗口图标 → _MEIPASS/assets（frozen 下 desktop.py 从这里取图标）
+        (os.path.join(ROOT, 'assets', 'ztp_v2.ico'), 'assets'),
+    ],
+    hiddenimports=hidden,
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=excluded_modules,
+    noarchive=False,
+)
+
+_excluded_set = set(excluded_modules)
+a.pure = [x for x in a.pure if x[0] not in _excluded_set]
+a.binaries = [x for x in a.binaries if x[0] not in _excluded_set]
+
+pyz = PYZ(a.pure)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    [],
+    exclude_binaries=True,
+    name='ZTP_Tool_v2',
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    console=False,  # 无控制台窗口（pywebview 桌面应用）
+    icon=os.path.join(ROOT, 'assets', 'ztp_tiger.ico') if os.path.isfile(
+        os.path.join(ROOT, 'assets', 'ztp_tiger.ico')) else None,
+    disable_windowed_traceback=False,
+    target_arch=None,
+)
+
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=False,
+    name='ZTP_Tool_v2',
+)

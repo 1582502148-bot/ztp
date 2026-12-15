@@ -126,7 +126,10 @@ def main():
     check('旧父容器引用已清除', 'monitor_frame, text="设备连接记录"' not in src
           and 'monitor_frame, text="系统日志"' not in src)
     check('侧边栏分组已调整', "('monitor', '下发监控', ICONS_MDL2['monitor'])" in src)
-    check('索引新增 last_ts', "'failed_ts': '', 'last_ts': ''" in src)
+    # v2 起传输索引实现抽到 device_assets.py（主程序只剩委托），断言改指实现模块
+    assets_src = io.open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                      'device_assets.py'), encoding='utf-8', newline='').read()
+    check('索引新增 last_ts', "'failed_ts': '', 'last_ts': ''" in assets_src)
 
     root.destroy()
 

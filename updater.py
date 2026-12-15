@@ -43,12 +43,36 @@ def normalize_tag(tag):
 
 
 def is_newer(latest, current):
-    """latest 是否比 current 新（按数字段逐位比较，缺位补 0）。"""
-    a, b = parse_version(latest), parse_version(current)
+    """latest 是否比 current 新（数字段缺位补 0，正式版高于同核心预发布版）。"""
+    def parts(text):
+        s = normalize_tag(text).strip().lower()
+        m = re.search(r'\d+(?:\.\d+)*', s)
+        if not m:
+            return (), 3, ()
+        core = parse_version(m.group(0))
+        suffix = s[m.end():]
+        if not suffix:
+            return core, 3, ()
+        rank = 0
+        for label, value in (('alpha', 0), ('beta', 1), ('rc', 2)):
+            if label in suffix:
+                rank = value
+                break
+        return core, rank, parse_version(suffix)
+
+    a, ap, an = parts(latest)
+    b, bp, bn = parts(current)
     if not a:
         return False
     n = max(len(a), len(b))
-    return a + (0,) * (n - len(a)) > b + (0,) * (n - len(b))
+    ac = a + (0,) * (n - len(a))
+    bc = b + (0,) * (n - len(b))
+    if ac != bc:
+        return ac > bc
+    if ap != bp:
+        return ap > bp
+    n = max(len(an), len(bn))
+    return an + (0,) * (n - len(an)) > bn + (0,) * (n - len(bn))
 
 
 def pick_exe_asset(assets):
@@ -96,6 +120,7 @@ def fetch_latest_release(repo=DEFAULT_REPO, timeout=8):
         'exe_name': exe_name,
         'exe_url': exe_url,
         'published_at': data.get('published_at') or '',
+        'assets': data.get('assets') or [],
     }
 
 
@@ -232,4 +257,115 @@ def apply_update(exe_path, new_file, pid=0):
                          creationflags=flags, close_fds=True)
     except Exception as e:
         raise UpdateError('无法启动更新脚本：%s' % e)
+    return cmd_path
+
+
+# ------------------------------------------------------------------ onedir 整目录替换（v2）
+def current_app_dir():
+    """onedir 打包运行态返回程序目录（exe 所在目录）；源码/onefile 返回 None。"""
+    if getattr(sys, 'frozen', False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return None
+
+
+def pick_dir_asset(assets):
+    """从 release assets 里挑 onedir 目录包（.zip）。
+
+    与 pick_exe_asset（v1 单 exe）并存：v2 产物是 ZTP_Tool_v2.zip（含 exe + _internal）。
+    返回 (name, url) 或 (None, None)。
+    """
+    for a in assets or []:
+        name = (a.get('name') or '')
+        if name.lower().endswith('.zip') and 'v2' in name.lower():
+            return name, a.get('browser_download_url')
+    for a in assets or []:
+        name = (a.get('name') or '')
+        if name.lower().endswith('.zip'):
+            return name, a.get('browser_download_url')
+    return None, None
+
+
+def build_dir_update_cmd(app_dir, new_dir, exe_name, pid=0):
+    """onedir 整目录替换脚本（batch）。
+
+    流程：等旧进程退出（最多 60 秒）→ 旧 _internal/exe 改名 .old →
+    新件就位 → 校验失败回滚 → 启动新 exe → 清理并自删。
+
+    用户数据（ztp_config.json / configuration / version / logs / recall_*）都在
+    app_dir 根上而不在 _internal 里，所以只需替换 exe 与 _internal，数据天然保留。
+    占位符 @REPL_xxx@ 与 build_update_cmd 同一套替换约定。
+    """
+    app_dir = os.path.abspath(app_dir)
+    new_dir = os.path.abspath(new_dir)
+    tpl = (
+        '@echo off\r\n'
+        'setlocal\r\n'
+        'set "D=@REPL_DIR@"\r\n'
+        'set "N=@REPL_NEW@"\r\n'
+        'set "E=@REPL_EXE@"\r\n'
+        'set "P=@REPL_PID@"\r\n'
+        'rem 1) 等旧进程退出：每 1 秒探一次，最多 60 次\r\n'
+        'for /l %%i in (1,1,60) do (\r\n'
+        '  tasklist /fi "PID eq %P%" 2>nul | find "%P%" >nul\r\n'
+        '  if errorlevel 1 goto swap\r\n'
+        '  ping -n 2 -w 1000 127.0.0.1 >nul\r\n'
+        ')\r\n'
+        ':swap\r\n'
+        'rem 2) 旧件改名备份（_internal 与 exe 分开处理）\r\n'
+        'if exist "%D%\\_internal.old" rmdir /s /q "%D%\\_internal.old" >nul 2>&1\r\n'
+        'if exist "%D%\\_internal" move /y "%D%\\_internal" "%D%\\_internal.old" >nul 2>&1\r\n'
+        'if exist "%D%\\%E%.old" del /f /q "%D%\\%E%.old" >nul 2>&1\r\n'
+        'if exist "%D%\\%E%" move /y "%D%\\%E%" "%D%\\%E%.old" >nul 2>&1\r\n'
+        'rem 3) 新件就位：robocopy 递归整目录（/e 含空目录，/nfl /ndl 静默）\r\n'
+        'robocopy "%N%\\_internal" "%D%\\_internal" /e /nfl /ndl /njh /njs >nul 2>&1\r\n'
+        'copy /y "%N%\\%E%" "%D%\\%E%" >nul 2>&1\r\n'
+        'rem 4) 校验：exe 或 _internal 没就位则回滚\r\n'
+        'if not exist "%D%\\%E%" goto rollback\r\n'
+        'if not exist "%D%\\_internal" goto rollback\r\n'
+        'goto launch\r\n'
+        ':rollback\r\n'
+        'if exist "%D%\\_internal" rmdir /s /q "%D%\\_internal" >nul 2>&1\r\n'
+        'if exist "%D%\\_internal.old" move /y "%D%\\_internal.old" "%D%\\_internal" >nul 2>&1\r\n'
+        'if exist "%D%\\%E%.old" move /y "%D%\\%E%.old" "%D%\\%E%" >nul 2>&1\r\n'
+        'goto cleanup\r\n'
+        ':launch\r\n'
+        'rem 5) 清理备份并启动新版本\r\n'
+        'if exist "%D%\\_internal.old" rmdir /s /q "%D%\\_internal.old" >nul 2>&1\r\n'
+        'if exist "%D%\\%E%.old" del /f /q "%D%\\%E%.old" >nul 2>&1\r\n'
+        'start "" "%D%\\%E%"\r\n'
+        ':cleanup\r\n'
+        'rem 6) 删除解压出来的新目录与脚本自身\r\n'
+        'rmdir /s /q "%N%" >nul 2>&1\r\n'
+        '(goto) 2>nul & del /f /q "%~f0"\r\n'
+    )
+    repl = {
+        '@REPL_DIR@': app_dir,
+        '@REPL_NEW@': new_dir,
+        '@REPL_EXE@': exe_name,
+        '@REPL_PID@': str(int(pid or 0)),
+    }
+    for k, v in repl.items():
+        tpl = tpl.replace(k, v.replace('%', '%%'))
+    return tpl
+
+
+def apply_dir_update(app_dir, new_dir, exe_name, pid=0):
+    """写 update_dir.cmd 并启动（隐藏窗口），返回 cmd 路径。调用后应立即退出本进程。"""
+    app_dir = os.path.abspath(app_dir)
+    cmd_path = os.path.join(app_dir, 'update_dir.cmd')
+    body = build_dir_update_cmd(app_dir, new_dir, exe_name, pid)
+    try:
+        with open(cmd_path, 'w', encoding='mbcs', newline='') as f:
+            f.write(body)
+    except Exception:
+        with open(cmd_path, 'w', encoding='gbk', errors='replace', newline='') as f:
+            f.write(body)
+    try:
+        flags = 0
+        if os.name == 'nt':
+            flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0) | getattr(subprocess, 'DETACHED_PROCESS', 0)
+        subprocess.Popen(['cmd', '/c', cmd_path], cwd=app_dir,
+                         creationflags=flags, close_fds=True)
+    except Exception as e:
+        raise UpdateError('无法启动目录更新脚本：%s' % e)
     return cmd_path

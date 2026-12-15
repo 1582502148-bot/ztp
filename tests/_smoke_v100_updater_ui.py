@@ -32,6 +32,8 @@ def check(name, cond, detail=''):
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = io.open(os.path.join(ROOT, 'ztp_integrated_tool.py'), encoding='utf-8', newline='').read()
 USRC = io.open(os.path.join(ROOT, 'updater.py'), encoding='utf-8', newline='').read()
+# v2 起部署预检判定搬到 deploy_preflight.py（主程序只剩收集上下文）
+PRE_SRC = io.open(os.path.join(ROOT, 'deploy_preflight.py'), encoding='utf-8', newline='').read()
 
 # ---------------------------------------------------------------- S1 静态断言
 check('S1 版本常量存在且为 x.y.z',
@@ -70,7 +72,7 @@ check('S1 引导脚本已接入确认+meta',
       '_confirm_script_ip(server_ip, "引导脚本")' in SRC
       and '"引导脚本")' in SRC)
 check('S1 统一脚本已接入 meta', 'self._write_script_meta(server_ip, content, "统一脚本")' in SRC)
-check('S1 预检带 IP 一致性提示', '请重新生成脚本' in SRC)
+check('S1 预检带 IP 一致性提示', '请重新生成脚本' in PRE_SRC)
 check('S1 更新三方法齐备',
       all(('def %s(' % m) in SRC for m in
           ('_check_update', '_download_update', '_update_restart', '_update_failed')))

@@ -128,7 +128,10 @@ def main():
     src_main = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                                  'ztp_integrated_tool.py'), encoding='utf-8').read()
     check('宿主回调异常不再静默', '自动回采信号处理异常' in src_main)
-    check('TFTP 通知异常留痕', '通知 GUI 下载完成异常' in src_main)
+    # v2 起 TFTP 服务已抽到 tftp_service.py，异常留痕随之搬家（断言改指新模块）
+    src_tftp = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                 'tftp_service.py'), encoding='utf-8').read()
+    check('TFTP 通知异常留痕', '通知 GUI 下载完成异常' in src_tftp)
 
     print()
     if FAILS:

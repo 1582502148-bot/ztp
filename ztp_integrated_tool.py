@@ -397,714 +397,14 @@ class CustomHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
         """重写日志方法，避免控制台输出"""
         pass
 
-# 原DHCP服务器类已删除，现在已重新实现（见下方 ZTPDHCPService）
-class ZTPDHCPService:
-    """内置DHCP服务器（纯Python实现，用于ZTP零接触开局）。
-
-    修复了原实现中“设备收到OFFER后不回REQUEST”的常见问题：
-      1) 回复一律通过广播 255.255.255.255:68 发出（客户端尚未获得IP时必须广播）；
-      2) 正确填充 option 54 服务器标识符；
-      3) 正确编码 option 66(TFTP服务器) 与 option 67(启动文件)；
-      4) 设置 BOOTP 广播标志位，确保客户端在拿到IP前能收到响应。
-    """
-
-    MAGIC = b'\x63\x82\x53\x63'
-
-    def __init__(self, app=None):
-        self.app = app
-        self.running = False
-        self.sock = None
-        self.thread = None
-        self.shutdown_event = threading.Event()
-        # 默认配置（会被界面/配置文件覆盖）
-        self.server_ip = '192.168.1.10'
-        self.pool_start = '192.168.1.100'
-        self.pool_end = '192.168.1.200'
-        self.subnet_mask = '255.255.255.0'
-        self.gateway = '192.168.1.1'
-        self.lease_time = 3600
-        self.tftp_server = ''
-        self.bootfile = 'scripts/ztp_script.py'
-        self.leases = {}      # mac -> ip int（已确认分配）
-        self.offered = {}     # mac -> ip int（已offer尚未确认）
-
-    # ---------- 工具 ----------
-    def _log(self, msg):
-        if self.app and hasattr(self.app, 'log_message'):
-            self.app.log_message("[DHCP] " + msg)
-        else:
-            print("[DHCP] " + msg)
-
-    @staticmethod
-    def _ip2int(ip):
-        return struct.unpack('!I', socket.inet_aton(ip))[0]
-
-    @staticmethod
-    def _int2ip(n):
-        return socket.inet_ntoa(struct.pack('!I', n & 0xFFFFFFFF))
-
-    @staticmethod
-    def _is_same_subnet(ip1, ip2, mask):
-        """判断两个IP是否在指定掩码的同一子网"""
-        try:
-            net1 = ipaddress.ip_network(ip1 + '/' + mask, strict=False)
-            net2 = ipaddress.ip_network(ip2 + '/' + mask, strict=False)
-            return net1.network_address == net2.network_address
-        except Exception:
-            return False
-
-    @staticmethod
-    def _broadcast_addr(ip, mask):
-        """计算子网广播地址"""
-        net = ipaddress.ip_network(ip + '/' + mask, strict=False)
-        return str(net.broadcast_address)
-
-    @staticmethod
-    def _is_local_ip(ip):
-        """判断IP是否为本机接口地址"""
-        if ip in ('127.0.0.1', '0.0.0.0', '0.0.0.0'):
-            return True
-        try:
-            hostname = socket.gethostname()
-            for info in socket.getaddrinfo(hostname, None):
-                addr = info[4][0]
-                if addr == ip and ':' not in ip:
-                    return True
-        except Exception:
-            pass
-        return False
-
-    def _in_pool(self, ip_int):
-        return self._ip2int(self.pool_start) <= ip_int <= self._ip2int(self.pool_end)
-
-    def _taken(self, ip_int, mac=None):
-        for m, ip in self.leases.items():
-            if ip == ip_int and m != mac:
-                return True
-        for m, ip in self.offered.items():
-            if ip == ip_int and m != mac:
-                return True
-        return False
-
-    def _next_free_ip(self, mac):
-        start = self._ip2int(self.pool_start)
-        end = self._ip2int(self.pool_end)
-        for i in range(start, end + 1):
-            if not self._taken(i, mac):
-                return i
-        return None
-
-    # ---------- 选项打包 ----------
-    @staticmethod
-    def _opt(code, data):
-        if isinstance(data, str):
-            data = data.encode('ascii', 'ignore')
-        elif isinstance(data, int):
-            data = struct.pack('!I', data)
-        return bytes([code, len(data)]) + data
-
-    def _build_options(self, msg_type, with_addr_opts):
-        opts = bytes([53, 1, msg_type])
-        opts += self._opt(54, self._ip2int(self.server_ip))   # Server Identifier
-        if with_addr_opts:
-            opts += self._opt(51, int(self.lease_time))                  # Lease Time
-            opts += self._opt(1, self._ip2int(self.subnet_mask))         # Subnet Mask
-            if self.gateway:
-                opts += self._opt(3, self._ip2int(self.gateway))        # Router
-            opts += self._opt(58, int(self.lease_time * 0.5))           # T1
-            opts += self._opt(59, int(self.lease_time * 0.875))         # T2
-        tftp = self.tftp_server or self.server_ip
-        if tftp:
-            opts += self._opt(66, tftp)                                # TFTP Server
-        if self.bootfile:
-            opts += self._opt(67, self.bootfile)                       # Bootfile Name
-        opts += bytes([255])                                           # End
-        return opts
-
-    def _build_reply(self, pkt, msg_type, yiaddr_int):
-        xid = pkt[4:8]
-        flags = struct.unpack('!H', pkt[10:12])[0]
-        ciaddr = pkt[12:16]
-        chaddr = pkt[28:44]
-        ciaddr_int = struct.unpack('!I', ciaddr)[0]
-        broadcast = bool(flags & 0x8000) or (ciaddr_int == 0)
-
-        header = struct.pack('!BBBB', 2, 1, 6, 0)        # op, htype, hlen, hops
-        header += xid
-        header += struct.pack('!H', 0)                   # secs
-        header += struct.pack('!H', 0x8000 if broadcast else 0)  # flags
-        header += b'\x00' * 4                            # ciaddr
-        header += struct.pack('!I', yiaddr_int)          # yiaddr
-        header += struct.pack('!I', self._ip2int(self.server_ip))  # siaddr
-        header += b'\x00' * 4                            # giaddr
-        header += chaddr                                # chaddr(16)
-        sname = b'\x00' * 64
-        filefield = b'\x00' * 128
-        if self.bootfile:
-            bf = self.bootfile.encode('ascii', 'ignore')[:128]
-            filefield = bf + b'\x00' * (128 - len(bf))
-        header += sname + filefield
-        header += self.MAGIC
-        with_addr = msg_type in (2, 5) and yiaddr_int != 0
-        header += self._build_options(msg_type, with_addr)
-        return header
-
-    # ---------- 解析 ----------
-    def _parse(self, pkt):
-        if len(pkt) < 240 or pkt[0] != 1:
-            return None
-        xid = pkt[4:8]
-        flags = struct.unpack('!H', pkt[10:12])[0]
-        ciaddr = pkt[12:16]
-        chaddr = pkt[28:34]
-        mac = ':'.join('%02x' % b for b in chaddr)
-        msg_type = None
-        requested_ip = None
-        if pkt[236:240] != self.MAGIC:
-            return (msg_type, mac, requested_ip, xid, flags, ciaddr)
-        i = 240
-        n = len(pkt)
-        while i < n:
-            code = pkt[i]
-            if code == 0:
-                i += 1
-                continue
-            if code == 255:
-                break
-            if i + 1 >= n:
-                break
-            length = pkt[i + 1]
-            val = pkt[i + 2:i + 2 + length]
-            if code == 53 and val:
-                msg_type = val[0]
-            elif code == 50 and len(val) >= 4:
-                requested_ip = struct.unpack('!I', val[:4])[0]
-            i += 2 + length
-        return (msg_type, mac, requested_ip, xid, flags, ciaddr)
-
-    # ---------- 发送 ----------
-    def _send(self, data, broadcast, ciaddr_int):
-        if broadcast:
-            try:
-                bcast = self._broadcast_addr(self.server_ip, self.subnet_mask)
-            except Exception:
-                bcast = '255.255.255.255'
-            dest = (bcast, 68)
-        else:
-            dest = (self._int2ip(ciaddr_int), 68)
-        try:
-            self.sock.sendto(data, dest)
-            self._log("已发送 %s 到 %s:%d" % ('广播' if broadcast else '单播', dest[0], dest[1]))
-        except Exception as e:
-            self._log("发送DHCP响应失败(dest=%s): %s" % (dest, e))
-
-    # ---------- 处理 ----------
-    def _handle(self, data):
-        parsed = self._parse(data)
-        if not parsed:
-            return
-        msg_type, mac, requested_ip, xid, flags, ciaddr = parsed
-        ciaddr_int = struct.unpack('!I', ciaddr)[0]
-        if msg_type is None:
-            return
-        broadcast = bool(flags & 0x8000) or (ciaddr_int == 0)
-
-        if msg_type == 1:  # DISCOVER
-            offer = None
-            if mac in self.leases and self._in_pool(self.leases[mac]):
-                offer = self.leases[mac]
-            elif mac in self.offered:
-                offer = self.offered[mac]
-            elif requested_ip and self._in_pool(requested_ip) and not self._taken(requested_ip, mac):
-                offer = requested_ip
-            else:
-                offer = self._next_free_ip(mac)
-            if offer is None:
-                self._log("IP池耗尽，无法为 %s 提供地址" % mac)
-                return
-            self.offered[mac] = offer
-            self._log("DISCOVER %s -> OFFER %s" % (mac, self._int2ip(offer)))
-            self._send(self._build_reply(data, 2, offer), broadcast, ciaddr_int)
-
-        elif msg_type == 3:  # REQUEST
-            req = requested_ip
-            if req is None and ciaddr_int:
-                req = ciaddr_int
-            if req is None and mac in self.offered:
-                req = self.offered[mac]
-            if req is None or not self._in_pool(req) or self._taken(req, mac):
-                self._log("REQUEST %s -> NAK (IP=%s 不可用)" % (mac, self._int2ip(req) if req else 'None'))
-                self._send(self._build_reply(data, 6, 0), broadcast, ciaddr_int)
-                return
-            self.leases[mac] = req
-            if mac in self.offered:
-                del self.offered[mac]
-            self._log("REQUEST %s -> ACK %s" % (mac, self._int2ip(req)))
-            self._send(self._build_reply(data, 5, req), broadcast, ciaddr_int)
-
-        elif msg_type == 8:  # INFORM
-            self._log("INFORM %s -> ACK(仅选项)" % mac)
-            self._send(self._build_reply(data, 5, 0), broadcast, ciaddr_int)
-
-        else:
-            self._log("未知DHCP消息类型 %s (MAC %s)" % (msg_type, mac))
-
-    # ---------- 主循环 ----------
-    def _serve(self):
-        bind_addr = '0.0.0.0'
-        if self.server_ip and self.server_ip != '0.0.0.0':
-            if self._is_local_ip(self.server_ip):
-                bind_addr = self.server_ip
-            else:
-                self._log("警告: 服务器IP %s 不是本机地址，DHCP监听将绑定 0.0.0.0" % self.server_ip)
-        try:
-            self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-            self.sock.bind((bind_addr, 67))
-            self.sock.settimeout(1.0)
-        except Exception as e:
-            self._log("DHCP监听启动失败: %s" % e)
-            self.running = False
-            return
-        bcast = self._broadcast_addr(self.server_ip, self.subnet_mask) if self.server_ip else '255.255.255.255'
-        self._log("DHCP已启动，监听 %s:67，广播地址 %s，地址池 %s-%s" % (bind_addr, bcast, self.pool_start, self.pool_end))
-        while not self.shutdown_event.is_set():
-            try:
-                data, addr = self.sock.recvfrom(4096)
-            except socket.timeout:
-                continue
-            except OSError:
-                break
-            try:
-                self._handle(data)
-            except Exception as e:
-                self._log("处理DHCP包出错: %s" % e)
-        try:
-            self.sock.close()
-        except Exception:
-            pass
-        self._log("DHCP已停止")
-
-    def start(self):
-        if self.running:
-            return False
-        self.shutdown_event.clear()
-        self.thread = threading.Thread(target=self._serve, daemon=True)
-        self.thread.start()
-        self.running = True
-        return True
-
-    def stop(self):
-        if not self.running:
-            return
-        self.shutdown_event.set()
-        try:
-            if self.sock:
-                self.sock.close()
-        except Exception:
-            pass
-        self.running = False
-
-class ZTPTFTPServer:
-    """内置TFTP服务器（纯Python实现，零第三方依赖，用于ZTP启动文件下发）。
-
-    支持 RRQ（读请求）/ octet 模式 / TFTP 选项协商（blksize、tsize、timeout），
-    足以让 H3C 等网络设备通过 DHCP option66/67 下发的地址拉取启动脚本与版本文件。
-    不依赖 tftpy，保持打包后的 EXE 体积精简。
-    """
-
-    RRQ = 1
-    DATA = 3
-    ACK = 4
-    ERROR = 5
-    OACK = 6
-
-    def __init__(self, app=None):
-        self.app = app
-        self.running = False
-        self.sock = None
-        self.thread = None
-        self.shutdown_event = threading.Event()
-        self.host = '0.0.0.0'
-        self.port = 69
-        self.root_dir = '.'
-        self.default_blksize = 512
-        # 局域网千兆且不跨网段时，1468 是避免 IP 分片的最大有效值：
-        # 1500(MTU) - 20(IP) - 8(UDP) - 4(TFTP DATA header) = 1468
-        self.max_blksize = 1468
-        self._recent = {}
-        self.active_transfers = {}
-        self._lock = threading.Lock()
-
-    # ---------- 工具 ----------
-    def _log(self, msg):
-        if self.app and hasattr(self.app, 'log_message'):
-            self.app.log_message("[TFTP] " + msg)
-        else:
-            print("[TFTP] " + msg)
-
-    def _safe_path(self, filename):
-        base_real = os.path.realpath(self.root_dir)
-        name = filename.replace('\\', '/').lstrip('/')
-        target_real = os.path.realpath(os.path.join(base_real, name))
-        if target_real == base_real or target_real.startswith(base_real + os.sep):
-            return target_real
-        return None
-
-    def _append_transfer_log(self, record):
-        """把传输记录持久化到 TFTP 根目录下的 logs/tftp_transfers.log（JSON Lines）。"""
-        if not self.root_dir:
-            return
-        try:
-            log_dir = os.path.join(self.root_dir, 'logs')
-            if not os.path.isdir(log_dir):
-                os.makedirs(log_dir)
-            log_path = os.path.join(log_dir, 'tftp_transfers.log')
-            record['timestamp'] = time.strftime('%Y-%m-%d %H:%M:%S')
-            with open(log_path, 'a', encoding='utf-8') as f:
-                f.write(json.dumps(record, ensure_ascii=False) + '\n')
-        except Exception as e:
-            self._log("持久化传输记录失败: %s" % e)
-
-    def _maybe_rename_after_download(self, safe_path, filename):
-        """配置文件被下载一次后，重命名为 end_<原文件名>，保留已下发记录并避免重复下发。
-
-        仅对 TFTP 根目录下 configuration/ 子目录中的 *.cfg 生效；若已存在 end_ 前缀文件则跳过。
-        """
-        try:
-            rel = os.path.relpath(safe_path, self.root_dir).replace('\\', '/')
-            parts = rel.split('/')
-            if len(parts) < 2 or parts[0] != 'configuration':
-                return
-            base = parts[-1]
-            if not base.lower().endswith('.cfg'):
-                return
-            if base.lower().startswith('end_'):
-                return
-            new_name = 'end_' + base
-            new_path = os.path.join(os.path.dirname(safe_path), new_name)
-            if os.path.exists(new_path):
-                self._log("配置已下发过(已存在 %s)，跳过重命名: %s" % (new_name, base))
-                return
-            os.rename(safe_path, new_path)
-            self._log("配置已下发，重命名为: %s (原: %s)" % (new_name, base))
-        except Exception as e:
-            self._log("下载后重命名失败: %s" % e)
-
-    def _notify_app_config_downloaded(self, filename):
-        """配置传输完成后通知 GUI（自动回采引擎的事件入口；无 GUI/无回调时静默）。"""
-        try:
-            if self.app is not None and hasattr(self.app, 'on_tftp_config_downloaded'):
-                self.app.on_tftp_config_downloaded(filename)
-        except Exception as e:
-            try:
-                self._log('通知 GUI 下载完成异常: %s' % e)
-            except Exception:
-                pass
-
-    def _send_error(self, addr, code, msg):
-        try:
-            pkt = struct.pack('!HH', self.ERROR, code) + msg.encode('utf-8', 'replace') + b'\x00'
-            self.sock.sendto(pkt, addr)
-        except Exception:
-            pass
-
-    # ---------- 选项解析 ----------
-    @staticmethod
-    def _parse_rrq(rrq):
-        segments = rrq[2:].split(b'\x00')
-        if not segments:
-            return None, None, {}
-        filename = segments[0].decode('utf-8', 'replace')
-        mode = segments[1].decode('ascii', 'replace').lower() if len(segments) > 1 else 'octet'
-        opts = {}
-        k = 2
-        while k + 1 < len(segments):
-            key = segments[k].decode('ascii', 'replace').lower()
-            val = segments[k + 1].decode('ascii', 'replace')
-            opts[key] = val
-            k += 2
-        return filename, mode, opts
-
-    # ---------- 传输处理 ----------
-    def _wait_ack(self, ts, addr, expected_block, timeout, retries):
-        while retries > 0:
-            try:
-                data, _ = ts.recvfrom(4096)
-            except socket.timeout:
-                retries -= 1
-                continue
-            except OSError:
-                return False
-            if len(data) < 4:
-                continue
-            opcode = struct.unpack('!H', data[0:2])[0]
-            if opcode == self.ACK:
-                b = struct.unpack('!H', data[2:4])[0]
-                if b == expected_block:
-                    return True
-                retries -= 1
-                continue
-            if opcode == self.ERROR:
-                return False
-            retries -= 1
-        return False
-
-    def _send_data_wait_ack(self, ts, addr, pkt, block, timeout):
-        retries = 5
-        while retries > 0:
-            try:
-                ts.sendto(pkt, addr)
-            except OSError:
-                return False
-            try:
-                data, _ = ts.recvfrom(4096)
-            except socket.timeout:
-                retries -= 1
-                continue
-            except OSError:
-                return False
-            if len(data) < 4:
-                retries -= 1
-                continue
-            opcode = struct.unpack('!H', data[0:2])[0]
-            if opcode == self.ACK:
-                b = struct.unpack('!H', data[2:4])[0]
-                if b == block:
-                    return True
-                retries -= 1
-                continue
-            elif opcode == self.ERROR:
-                return False
-            retries -= 1
-        return False
-
-    def _handle_transfer(self, addr, rrq):
-        filename, mode, opts = self._parse_rrq(rrq)
-        if not filename:
-            return
-        safe_path = self._safe_path(filename)
-        if safe_path is None or not os.path.isfile(safe_path):
-            self._send_error(addr, 1, "文件未找到: %s" % filename)
-            self._log("RRQ 文件不存在: %s from %s:%d" % (filename, addr[0], addr[1]))
-            self._append_transfer_log({
-                'client': '%s:%d' % (addr[0], addr[1]),
-                'filename': filename,
-                'filesize': 0,
-                'sent': 0,
-                'status': '文件未找到',
-                'elapsed_sec': 0,
-                'speed_bps': 0
-            })
-            return
-
-        filesize = os.path.getsize(safe_path)
-        requested_blksize = False
-        try:
-            blksize = int(opts.get('blksize', self.default_blksize))
-            if 'blksize' in opts:
-                requested_blksize = True
-            if blksize < 8 or blksize > 65464:
-                blksize = self.default_blksize
-        except Exception:
-            blksize = self.default_blksize
-
-        # 限制协商块大小上限，避免 IP 分片（千兆局域网不跨网段最优 1468）
-        if requested_blksize and blksize > self.max_blksize:
-            blksize = self.max_blksize
-
-        try:
-            timeout = float(opts.get('timeout', 5))
-            if timeout < 1 or timeout > 255:
-                timeout = 5
-        except Exception:
-            timeout = 5
-
-        # 用 (IP, port, filename, start_time) 做唯一 key，避免客户端重传/新 RRQ 时覆盖旧记录
-        start_time = time.time()
-        key = (addr[0], addr[1], filename, start_time)
-        self._log("RRQ %s from %s:%d (blksize=%d, mode=%s, size=%d)" % (filename, addr[0], addr[1], blksize, mode, filesize))
-        with self._lock:
-            self.active_transfers[key] = {
-                'addr': addr[0],
-                'filename': filename,
-                'filesize': filesize,
-                'blksize': blksize,
-                'sent': 0,
-                'start_time': start_time,
-                'last_update': start_time,
-                'status': '传输中'
-            }
-
-        ts = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        ts.settimeout(timeout)
-        try:
-            oack_opts = b''
-            if 'blksize' in opts:
-                oack_opts += b'blksize\x00' + str(blksize).encode() + b'\x00'
-            if 'tsize' in opts:
-                oack_opts += b'tsize\x00' + str(filesize).encode() + b'\x00'
-            if 'timeout' in opts:
-                oack_opts += b'timeout\x00' + str(int(timeout)).encode() + b'\x00'
-
-            if oack_opts:
-                ts.sendto(struct.pack('!H', self.OACK) + oack_opts, addr)
-                if not self._wait_ack(ts, addr, 0, timeout, 5):
-                    self._log("OACK 未收到确认，放弃传输: %s" % filename)
-                    now = time.time()
-                    elapsed = now - start_time
-                    with self._lock:
-                        self.active_transfers[key]['status'] = 'OACK失败'
-                        self.active_transfers[key]['last_update'] = now
-                        self.active_transfers[key]['end_time'] = now
-                        self.active_transfers[key]['final_speed'] = 0
-                    self._append_transfer_log({
-                        'client': '%s:%d' % (addr[0], addr[1]),
-                        'filename': filename,
-                        'filesize': filesize,
-                        'sent': 0,
-                        'status': 'OACK失败',
-                        'elapsed_sec': round(elapsed, 2),
-                        'speed_bps': 0
-                    })
-                    return
-
-            block = 1
-            sent_bytes = 0
-            with open(safe_path, 'rb') as f:
-                while True:
-                    data_chunk = f.read(blksize)
-                    pkt = struct.pack('!HH', self.DATA, block) + data_chunk
-                    if not self._send_data_wait_ack(ts, addr, pkt, block, timeout):
-                        self._log("传输中断(超时/错误): %s -> %s:%d" % (filename, addr[0], addr[1]))
-                        now = time.time()
-                        elapsed = now - start_time
-                        with self._lock:
-                            self.active_transfers[key]['status'] = '传输中断'
-                            self.active_transfers[key]['last_update'] = now
-                            self.active_transfers[key]['end_time'] = now
-                            self.active_transfers[key]['final_speed'] = sent_bytes / elapsed if elapsed > 0 else 0
-                        self._append_transfer_log({
-                            'client': '%s:%d' % (addr[0], addr[1]),
-                            'filename': filename,
-                            'filesize': filesize,
-                            'sent': sent_bytes,
-                            'status': '传输中断',
-                            'elapsed_sec': round(elapsed, 2),
-                            'speed_bps': int(sent_bytes / elapsed) if elapsed > 0 else 0
-                        })
-                        return
-                    sent_bytes += len(data_chunk)
-                    now = time.time()
-                    with self._lock:
-                        self.active_transfers[key]['sent'] = sent_bytes
-                        self.active_transfers[key]['last_update'] = now
-                    if len(data_chunk) < blksize:
-                        break
-                    block = block + 1 if block < 65535 else 0
-            self._log("传输完成: %s -> %s:%d" % (filename, addr[0], addr[1]))
-            now = time.time()
-            elapsed = now - start_time
-            with self._lock:
-                self.active_transfers[key]['sent'] = filesize
-                self.active_transfers[key]['status'] = '完成'
-                self.active_transfers[key]['last_update'] = now
-                self.active_transfers[key]['end_time'] = now
-                self.active_transfers[key]['final_speed'] = filesize / elapsed if elapsed > 0 else 0
-            self._append_transfer_log({
-                'client': '%s:%d' % (addr[0], addr[1]),
-                'filename': filename,
-                'filesize': filesize,
-                'sent': filesize,
-                'status': '完成',
-                'elapsed_sec': round(elapsed, 2),
-                'speed_bps': int(filesize / elapsed) if elapsed > 0 else 0
-            })
-            self._maybe_rename_after_download(safe_path, filename)
-            self._notify_app_config_downloaded(filename)
-        except Exception as e:
-            self._log("传输异常: %s -> %s" % (filename, e))
-            now = time.time()
-            elapsed = now - start_time
-            with self._lock:
-                self.active_transfers[key]['status'] = '异常: %s' % str(e)[:30]
-                self.active_transfers[key]['last_update'] = now
-                self.active_transfers[key]['end_time'] = now
-                self.active_transfers[key]['final_speed'] = self.active_transfers[key].get('sent', 0) / elapsed if elapsed > 0 else 0
-            self._append_transfer_log({
-                'client': '%s:%d' % (addr[0], addr[1]),
-                'filename': filename,
-                'filesize': filesize,
-                'sent': self.active_transfers[key].get('sent', 0),
-                'status': '异常: %s' % str(e)[:30],
-                'elapsed_sec': round(elapsed, 2),
-                'speed_bps': int(self.active_transfers[key].get('sent', 0) / elapsed) if elapsed > 0 else 0
-            })
-        finally:
-            try:
-                ts.close()
-            except Exception:
-                pass
-
-    # ---------- 主循环 ----------
-    def _serve(self):
-        try:
-            self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            self.sock.bind((self.host, self.port))
-            self.sock.settimeout(1.0)
-        except Exception as e:
-            self._log("TFTP监听启动失败: %s" % e)
-            self.running = False
-            return
-        self._log("TFTP已启动，监听 %s:%d，根目录 %s" % (self.host, self.port, self.root_dir))
-        while not self.shutdown_event.is_set():
-            try:
-                data, addr = self.sock.recvfrom(4096)
-            except socket.timeout:
-                continue
-            except OSError:
-                break
-            try:
-                opcode = struct.unpack('!H', data[0:2])[0]
-            except Exception:
-                continue
-            if opcode == self.RRQ:
-                key = (addr, data[2:].split(b'\x00')[0])
-                now = time.time()
-                if key in self._recent and now - self._recent[key] < 2:
-                    continue
-                self._recent[key] = now
-                # 清理过期去重记录
-                self._recent = {k: v for k, v in self._recent.items() if now - v < 5}
-                t = threading.Thread(target=self._handle_transfer, args=(addr, data), daemon=True)
-                t.start()
-        try:
-            self.sock.close()
-        except Exception:
-            pass
-        self._log("TFTP已停止")
-
-    def start(self):
-        if self.running:
-            return False
-        self.shutdown_event.clear()
-        self.thread = threading.Thread(target=self._serve, daemon=True)
-        self.thread.start()
-        self.running = True
-        return True
-
-    def stop(self):
-        if not self.running:
-            return
-        self.shutdown_event.set()
-        try:
-            if self.sock:
-                self.sock.close()
-        except Exception:
-            pass
-        self.running = False
+# ---- 服务层已抽离（v2 复用同一份实现，禁止两处各改一份）----
+# bus：进程内事件总线。服务/业务只往总线发「日志 + 结构化事件」，GUI 只是订阅者；
+# v2 的 FastAPI WebSocket 层订阅同一批事件即可广播给前端，业务代码零改动。
+from bus import bus
+from deploy_preflight import PreflightContext, as_pairs, run_preflight, udp_port_free
+from device_assets import DeviceAssets
+from dhcp_service import ZTPDHCPService
+from tftp_service import ZTPTFTPServer
 
 
 class ZTPCombobox(tk.Frame):
@@ -1389,6 +689,9 @@ class ZTPIntegratedTool:
         
         # 初始化变量
         self.device_connections = {}
+        # 事件总线：服务层日志/结构化事件的唯一出口。GUI 只订阅不生产，
+        # v2 换前端时把这一个订阅者换成 WebSocket 广播器即可，业务代码不动。
+        self._bus_log_token = bus.subscribe('log', self._on_bus_log)
         self.config_file = get_resource_path("ztp_config.json")
         self._transfer_refresh_id = None
         self._tray_icon = None  # 系统托盘图标对象（pystray），由 _init_system_tray 创建
@@ -3374,159 +2677,71 @@ class ZTPIntegratedTool:
             pass
 
     def _udp_port_free(self, port):
-        """UDP 端口探测：True=空闲 / False=被占用 / None=检测失败。只 bind 后立即关闭。"""
-        try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            try:
-                s.bind(('0.0.0.0', port))
-                return True
-            finally:
-                try:
-                    s.close()
-                except Exception:
-                    pass
-        except OSError:
-            return False
-        except Exception:
-            return None
+        """UDP 端口探测（实现见 deploy_preflight.py；只 bind 后立即关闭）。"""
+        return udp_port_free(port)
 
     def _scan_device_cfg_files(self):
-        """设备表配置文件齐备性扫描。
-        返回 (缺失设备名列表, 已留存 end_ 归档数, 设备总数)。
-        兼容：原名 <X>.cfg/.txt 或已下发的 end_<SN>.cfg/.txt（铁律 1 的唯一副本形态）。"""
-        cfg_dir = os.path.join(self.tftp_root_dir, ZTP_TFTP_CONFIG_SUBDIR)
-        missing, deployed, total = [], 0, 0
-        try:
-            names = os.listdir(cfg_dir) if os.path.isdir(cfg_dir) else []
-            lows = {n.lower() for n in names}
-            for dev in (self.devices or {}).values():
-                total += 1
-                if not isinstance(dev, dict):
-                    missing.append(str(dev))
-                    continue
-                cfg = (dev.get('config_file') or '').strip()
-                name = dev.get('device_name', '?')
-                if not cfg:
-                    missing.append(name)
-                    continue
-                base = os.path.basename(cfg).lower()
-                stem = base.rsplit('.', 1)[0] if '.' in base else base
-                if base in lows or ('end_' + base) in lows or \
-                        ('end_' + stem + '.cfg') in lows or ('end_' + stem + '.txt') in lows:
-                    if any(x in lows for x in ('end_' + base, 'end_' + stem + '.cfg',
-                                               'end_' + stem + '.txt')):
-                        deployed += 1
-                    continue
-                missing.append(name)
-        except Exception:
-            pass
-        return missing, deployed, total
+        """设备表配置文件齐备性扫描（实现见 device_assets.py）。"""
+        return self._assets.scan_missing_config_files()
 
     def _scan_device_version_files(self):
-        """设备表引用的版本文件在 version/ 目录缺失的设备名列表；未填版本文件的设备跳过。"""
-        missing = []
+        """设备表版本文件齐备性扫描（实现见 device_assets.py）。"""
+        return self._assets.scan_missing_version_files()
+
+    def _preflight_option66(self):
+        """option66：优先读控件，控件未建时回退成员值（与抽离前取值顺序一致）。"""
         try:
-            lows = {n.lower() for n in
-                    (os.listdir(self.version_dir) if os.path.isdir(self.version_dir) else [])}
-            for dev in (self.devices or {}).values():
-                if not isinstance(dev, dict):
-                    continue
-                vf = (dev.get('version_file') or '').strip()
-                if vf and os.path.basename(vf).lower() not in lows:
-                    missing.append(dev.get('device_name', '?'))
+            v = self.dhcp_tftp_var.get().strip()
         except Exception:
-            pass
-        return missing
+            v = ''
+        return v or (getattr(self, 'dhcp_tftp', '') or '').strip()
+
+    def _preflight_bootfile(self):
+        """option67：优先读控件，控件未建时回退成员值。"""
+        try:
+            v = self.dhcp_bootfile_var.get().strip()
+        except Exception:
+            v = ''
+        return v or (getattr(self, 'dhcp_bootfile', '') or '').strip()
+
+    def _preflight_server_ip(self):
+        """脚本会烤进去的本机地址（取不到按空处理，预检不因此中断）。"""
+        try:
+            return self._get_tftp_server_ip() or ''
+        except Exception:
+            return ''
+
+    def _preflight_meta_ip(self):
+        """scripts/.ztp_script.meta.json 里记录的地址（仅用于一致性提示）。"""
+        try:
+            return (self._read_script_meta().get('server_ip') or '').strip()
+        except Exception:
+            return ''
 
     def run_deploy_preflight(self):
-        """执行 7 项部署预检并渲染。只读：不启动/停止任何服务，不改任何配置。"""
-        results = []
-        # 1 TFTP 服务与端口
-        if getattr(self, 'tftp_running', False):
-            results.append(('ok', 'TFTP 服务运行中（端口 %s）——设备可以拉取文件'
-                            % getattr(self, 'tftp_port', 69)))
-        else:
-            free = self._udp_port_free(getattr(self, 'tftp_port', 69) or 69)
-            if free is True:
-                results.append(('warn', 'TFTP 服务未启动（端口 69 空闲）——设备将无法拉取任何文件，请到 TFTP 页启动'))
-            elif free is False:
-                results.append(('error', 'TFTP 未启动且端口 69 已被其他程序占用——关闭占用者（常见：其他 TFTP/文件服务器）后再启动'))
-            else:
-                results.append(('warn', 'TFTP 服务未启动（端口状态检测失败，可忽略后手动启动）'))
-        # 2 option66 / 脚本文件服务器 IP（A 方案排错表第 1 条：留空回退 192.168.1.10 假成功）
-        # 附带一致性提示：scripts/ 里已生成的脚本烤的 IP 与当前配置不一致时，直接点出来。
-        _meta_ip = ''
-        _meta_note = ''
-        try:
-            _meta_ip = (self._read_script_meta().get('server_ip') or '').strip()
-        except Exception:
-            _meta_ip = ''
-        try:
-            _now_ip = (self._get_tftp_server_ip() or '').strip()
-        except Exception:
-            _now_ip = ''
-        if _meta_ip and _now_ip and _meta_ip != _now_ip:
-            _meta_note = ('；注意 scripts/ 里已生成脚本烤的是 %s，与当前 %s 不一致，请重新生成脚本'
-                          % (_meta_ip, _now_ip))
-        t66 = ''
-        try:
-            t66 = self.dhcp_tftp_var.get().strip()
-        except Exception:
-            t66 = ''
-        if not t66:
-            t66 = (getattr(self, 'dhcp_tftp', '') or '').strip()
-        if t66:
-            results.append(('ok', 'option66 已显式填写：%s——生成的脚本 FILE_SERVER_IP 与交换机 tftp-server 一致' % t66))
-        else:
-            ip = ''
-            try:
-                ip = self._get_tftp_server_ip()
-            except Exception:
-                ip = ''
-            if ip and ip != '192.168.1.10':
-                results.append(('ok', 'option66 留空，脚本 FILE_SERVER_IP 回退取本机地址：%s%s' % (ip, _meta_note)))
-            else:
-                results.append(('error', 'option66 未填写且无法确定本机地址——脚本 FILE_SERVER_IP 将烤成 192.168.1.10，设备拉配置/版本会假成功 404%s' % _meta_note))
-        # 3 option67 bootfile（A 方案排错表第 2 条：必须 scripts/ztp_script.py）
-        bf = ''
-        try:
-            bf = self.dhcp_bootfile_var.get().strip()
-        except Exception:
-            bf = ''
-        if not bf:
-            bf = (getattr(self, 'dhcp_bootfile', '') or '').strip()
-        if bf == self.PREFLIGHT_BOOTFILE:
-            results.append(('ok', '启动文件(option67) = scripts/ztp_script.py（正确）'))
-        else:
-            results.append(('error', '启动文件(option67) = %s——交换机 bootfile-name 必须与工具一致，推荐 scripts/ztp_script.py' % (bf or '空')))
-        # 4 引导脚本文件存在
-        script_path = os.path.join(self.tftp_root_dir, 'scripts', 'ztp_script.py')
-        if os.path.isfile(script_path):
-            results.append(('ok', '引导脚本已生成：scripts/ztp_script.py'))
-        else:
-            results.append(('warn', 'TFTP 根目录下没有 scripts/ztp_script.py——请先到「脚本生成」页生成'))
-        # 5 配置文件齐备（设备表 vs configuration/ 磁盘）
-        miss_cfg, deployed_n, total = self._scan_device_cfg_files()
-        if total == 0:
-            results.append(('idle', '设备表为空——先到「设备」页添加设备并指定配置文件'))
-        elif not miss_cfg:
-            extra = '（其中 %d 台已开局留档 end_）' % deployed_n if deployed_n else ''
-            results.append(('ok', '配置文件齐备：%d 台设备的配置均在 configuration/ 下%s' % (total, extra)))
-        else:
-            shown = '、'.join(miss_cfg[:3]) + (' 等 %d 台' % len(miss_cfg) if len(miss_cfg) > 3 else '')
-            results.append(('error', '缺失配置文件：%s——把对应 .cfg 放入 configuration/（按 SN 命名）后重新生成脚本' % shown))
-        # 6 版本文件齐备
-        miss_ver = self._scan_device_version_files()
-        if miss_ver:
-            results.append(('warn', '版本文件缺失：%s——把 .ipe/.bin 放入 version/，或在设备表清空该设备的版本文件' % '、'.join(miss_ver[:3])))
-        else:
-            results.append(('ok', '版本文件齐备（目录 version/）'))
-        # 7 DHCP 方案提示
-        if getattr(self, 'dhcp_running', False):
-            results.append(('warn', '内置 DHCP 运行中——确认网络内没有其他 DHCP 竞争（A 方案用交换机 DHCP 时应关闭内置）'))
-        else:
-            results.append(('idle', '内置 DHCP 未启动——交换机做 DHCP（A 方案）时正确；改用内置 DHCP 则需启动'))
-        self._render_preflight_rows(results)
+        """执行 7 项部署预检并渲染（判定逻辑见 deploy_preflight.py，v2 复用同一份）。
+
+        本方法只做两件事：把 GUI 状态拍平成 PreflightContext；把结构化条目投影成
+        (level, text) 交给原渲染器。渲染结果与抽离前逐字一致。
+        """
+        ctx = PreflightContext(
+            root_dir=getattr(self, 'tftp_root_dir', ''),
+            config_dir=getattr(self, 'config_dir', ''),
+            version_dir=getattr(self, 'version_dir', ''),
+            config_subdir=ZTP_TFTP_CONFIG_SUBDIR,
+            devices=getattr(self, 'devices', None),
+            tftp_running=getattr(self, 'tftp_running', False),
+            tftp_port=getattr(self, 'tftp_port', 69) or 69,
+            dhcp_running=getattr(self, 'dhcp_running', False),
+            option66=self._preflight_option66(),
+            bootfile=self._preflight_bootfile(),
+            script_server_ip=self._preflight_server_ip(),
+            script_meta_ip=self._preflight_meta_ip(),
+            expected_bootfile=self.PREFLIGHT_BOOTFILE,
+            logger=self.log_message,
+            port_probe=self._udp_port_free,
+        )
+        self._render_preflight_rows(as_pairs(run_preflight(ctx)))
 
     def _render_preflight_rows(self, results):
         """渲染预检结果：点色 = 状态，文字 = 深色语义（白底 4.5:1）。"""
@@ -4784,8 +3999,17 @@ class ZTPIntegratedTool:
             except Exception:
                 pass
 
+    def _on_bus_log(self, ev):
+        """总线日志订阅者：把服务层 emit 的日志落到监控页与内存缓冲（唯一落地点）。"""
+        try:
+            text = (ev.get('payload') or {}).get('text')
+        except Exception:
+            return
+        if text:
+            self.log_message(text)
+
     def log_message(self, message):
-        """记录日志消息"""
+        """记录日志消息（纯落地点：只写界面与内存缓冲，不再回灌总线，避免自激）"""
         timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         log_entry = "[{}] {}\n".format(timestamp, message)
 
@@ -4959,11 +4183,8 @@ class ZTPIntegratedTool:
         self.log_message("设备访问: {} -> {}".format(client_ip, requested_file))
 
     def get_model_names(self):
-        """获取所有设备型号名称"""
-        if hasattr(self, 'device_models'):
-            return list(self.device_models.keys())
-        return []
-    
+        """获取所有设备型号名称（实现见 model_store.py）。"""
+        return model_names(getattr(self, 'device_models', None))
     def create_device_tab(self, parent=None):
         if parent is None:
             parent = self.content_area
@@ -5278,263 +4499,50 @@ class ZTPIntegratedTool:
         self.update_device_list()
 
     # ---------- 设备开局状态（Phase 1：基于 TFTP 拉取信号推导，无需改 ZTP 脚本） ----------
+    @property
+    def _assets(self):
+        """设备资产服务（实现见 device_assets.py，v2 复用同一份）。
+
+        每次按当前配置构造：load_config 改了目录、或设备表被整体替换后都自动生效，
+        不需要任何缓存失效逻辑。
+        """
+        return DeviceAssets(
+            root_dir=getattr(self, 'tftp_root_dir', ''),
+            config_dir=getattr(self, 'config_dir', ''),
+            version_dir=getattr(self, 'version_dir', ''),
+            config_subdir=ZTP_TFTP_CONFIG_SUBDIR,
+            devices=getattr(self, 'devices', None),
+            logger=self.log_message,
+            session_start=getattr(self, '_session_start', None),
+        )
+
     def _normalize_sn(self, sn):
-        """SN 归一化：大写 + 去冒号/破折号（与传输日志解析保持一致）。"""
-        return str(sn or '').upper().replace(':', '').replace('-', '')
+        """SN 归一化（实现见 device_assets.py）。"""
+        return self._assets.normalize_sn(sn)
 
     def _archive_transfer_log_for_sns(self, sn_norms=None):
-        """把 tftp_transfers.log 里指定 SN 的记录行归档到
-        logs/tftp_transfers_archive/<时间戳>_<SN>.log，主日志重写为剩余行。
-
-        用途：删除设备 / 清空已下发标记后，设备状态不再被历史传输记录
-        判定为「已拉取配置 / 升级中」，重新开局回到干净的「待开局」。
-
-        sn_norms：SN 列表（原始形态即可，内部归一化）；None 表示归档全部。
-        返回归档的行数；主日志不存在时返回 0（安全，不报错）。
-        安全策略：先写归档文件成功，再重写主日志；归档失败则主日志不动。
-        """
-        if not getattr(self, 'tftp_root_dir', None):
-            return 0
-        log_path = os.path.join(self.tftp_root_dir, 'logs', 'tftp_transfers.log')
-        if not os.path.isfile(log_path):
-            return 0
-        target = None
-        if sn_norms is not None:
-            target = set(self._normalize_sn(s) for s in sn_norms if self._normalize_sn(s))
-            if not target:
-                return 0
-        kept, archived_by_sn = [], {}
-        try:
-            with open(log_path, 'r', encoding='utf-8') as f:
-                for line in f:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        rec = json.loads(line)
-                    except Exception:
-                        kept.append(line)   # 坏行原样保留，不丢数据
-                        continue
-                    fn = str(rec.get('filename', ''))
-                    fn_base = os.path.basename(fn).upper().replace(':', '').replace('-', '')
-                    if fn_base.startswith('END_'):
-                        kept.append(line)   # end_*.cfg 是结果文件，不算传输记录
-                        continue
-                    parts = fn_base.rsplit('.', 1)
-                    if len(parts) != 2:
-                        kept.append(line)   # 无扩展名（如脚本路径），不是设备传输
-                        continue
-                    sn_norm = parts[0]
-                    if not sn_norm:
-                        kept.append(line)
-                        continue
-                    if target is not None and sn_norm not in target:
-                        kept.append(line)
-                        continue
-                    archived_by_sn.setdefault(sn_norm, []).append(line)
-        except Exception as e:
-            self.log_message("读取传输日志失败: {}".format(e))
-            return 0
-        if not archived_by_sn:
-            return 0
-        # 1) 先写归档文件（每 SN 一个，含时间戳），失败则整体放弃，主日志不动
-        try:
-            ts = datetime.now().strftime('%Y%m%d_%H%M%S')
-            arc_dir = os.path.join(self.tftp_root_dir, 'logs', 'tftp_transfers_archive')
-            os.makedirs(arc_dir, exist_ok=True)
-            for sn_norm, lines in archived_by_sn.items():
-                arc_path = os.path.join(arc_dir, '{}_{}.log'.format(ts, sn_norm))
-                with open(arc_path, 'w', encoding='utf-8') as f:
-                    f.write('\n'.join(lines) + '\n')
-        except Exception as e:
-            self.log_message("归档传输日志失败(写归档文件): {}".format(e))
-            return 0
-        # 2) 归档成功后再重写主日志（仅保留未归档行）
-        try:
-            with open(log_path, 'w', encoding='utf-8') as f:
-                if kept:
-                    f.write('\n'.join(kept) + '\n')
-        except Exception as e:
-            self.log_message("归档后重写传输日志失败: {}".format(e))
-            return 0
-        total = sum(len(v) for v in archived_by_sn.values())
-        self.log_message("已归档传输记录 {} 条（SN: {}）".format(
-            total, ', '.join(sorted(archived_by_sn.keys()))))
-        return total
+        """归档指定 SN 的传输记录（实现见 device_assets.py）。"""
+        return self._assets.archive_transfer_log_for_sns(sn_norms)
 
     def _end_cfg_dirs(self):
-        """所有可能存放下发配置的目录（与清空标记 / 删除设备三处逻辑保持一致）。"""
-        return [os.path.join(self.tftp_root_dir, 'configuration'), self.config_dir,
-                os.path.join(self.tftp_root_dir, '配置文件'), os.path.join(self.tftp_root_dir, 'config')]
+        """所有可能存放下发配置的目录（实现见 device_assets.py）。"""
+        return self._assets.end_cfg_dirs()
 
     def _restore_end_cfg_files(self, sn_norms=None):
-        """把 end_<原名>.cfg 回滚成原名——新一轮开局可以直接再用。
-
-        v9.8 数据安全铁律：end_<原名>.cfg 是 {SN}.cfg 被 TFTP 拉走后 **os.rename**
-        得到的唯一副本（见 _maybe_rename_after_download，是改名不是拷贝）。
-        绝不能 os.remove —— 清一次「已下发标记」就把用户的配置源文件永久删掉
-        （沙箱删除无回收站，几十台设备 = 灾难）。
-
-        行为：
-          · 原名 <X>.cfg 不存在        → rename 回 <X>.cfg（restored）
-          · 原名已存在（用户放了新配置）→ end_ 移到 _archive_end/<时间戳>_end_<X>.cfg（archived）
-
-        sn_norms 为 None 表示全部；否则按「end_ 之后那段」归一化比对
-        （end_ 前缀跟的是下载文件名，可能是自定义名而不等于 SN）。
-        返回 (restored, archived)。
-        """
-        targets = None
-        if sn_norms:
-            targets = set(self._normalize_sn(s) for s in sn_norms if s)
-        restored = archived = 0
-        for d in self._end_cfg_dirs():
-            if not (d and os.path.isdir(d)):
-                continue
-            try:
-                names = os.listdir(d)
-            except Exception:
-                continue
-            for fn in names:
-                low = fn.lower()
-                if not (low.startswith('end_') and low.endswith('.cfg')):
-                    continue
-                rest = fn[4:-4]
-                if targets is not None and self._normalize_sn(rest) not in targets:
-                    continue
-                src = os.path.join(d, fn)
-                dst = os.path.join(d, rest + '.cfg')
-                if not os.path.exists(dst):
-                    try:
-                        os.rename(src, dst)
-                        restored += 1
-                    except Exception as e:
-                        self.log_message("回滚 {} 失败: {}".format(fn, e))
-                else:
-                    # 原名已存在（用户重新放了新配置）→ end_ 归档保留，绝不删
-                    try:
-                        arch_dir = os.path.join(d, '_archive_end')
-                        os.makedirs(arch_dir, exist_ok=True)
-                        ts = datetime.now().strftime('%Y%m%d_%H%M%S')
-                        ap = os.path.join(arch_dir, '{}_end_{}.cfg'.format(ts, rest))
-                        k = 1
-                        while os.path.exists(ap):
-                            ap = os.path.join(arch_dir, '{}_end_{}_{}.cfg'.format(ts, rest, k))
-                            k += 1
-                        os.rename(src, ap)
-                        archived += 1
-                    except Exception as e:
-                        self.log_message("归档 {} 失败: {}".format(fn, e))
-        return restored, archived
+        """end_ 配置回滚/归档（实现见 device_assets.py；只 rename 不 remove）。"""
+        return self._assets.restore_end_cfg_files(sn_norms)
 
     def _restore_end_cfg_for_sn(self, sn_norm):
-        """删除设备 / 清空标记时：把该 SN 的 end_ 配置回滚为可下发状态（不删除）。
-
-        返回处理数量（回滚 + 归档）。替代原 _delete_end_cfg_for_sn（会永久删配置）。
-        """
-        if not sn_norm:
-            return 0
-        restored, archived = self._restore_end_cfg_files([sn_norm])
-        if restored or archived:
-            self.log_message("配置回滚 {} 个、归档 {} 个（end_ 已还原为可下发状态，未删除）".format(
-                restored, archived))
-        return restored + archived
+        """把某 SN 的 end_ 配置还原为可下发状态（实现见 device_assets.py）。"""
+        return self._assets.restore_end_cfg_for_sn(sn_norm)
 
     def _load_transfer_index(self):
-        """读取 tftp_transfers.log 一次，构建 sn(规范化) -> 传输索引。
-
-        每个 SN 记录：
-          cfg_done / ipe_done / failed : 历史是否出现过对应成功/失败
-          failed_ts  : 最近一次失败的时间戳（用于判断是否为"本会话内"的新失败）
-        时间戳格式为 'YYYY-MM-DD HH:MM:SS'，可直接按字符串比较先后顺序。
-        """
-        index = {}
-        if not getattr(self, 'tftp_root_dir', None):
-            return index
-        log_path = os.path.join(self.tftp_root_dir, 'logs', 'tftp_transfers.log')
-        if not os.path.isfile(log_path):
-            return index
-        fail_states = ('传输中断', 'OACK失败', '异常', '文件未找到')
-        try:
-            with open(log_path, 'r', encoding='utf-8') as f:
-                for line in f:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        rec = json.loads(line)
-                    except Exception:
-                        continue
-                    fn = str(rec.get('filename', ''))
-                    st = str(rec.get('status', ''))
-                    ts = str(rec.get('timestamp', ''))
-                    fn_base = os.path.basename(fn).upper().replace(':', '').replace('-', '')
-                    if fn_base.startswith('END_'):
-                        # end_<sn>.cfg 是重命名后的结果文件，不算传输记录
-                        continue
-                    parts = fn_base.rsplit('.', 1)
-                    if len(parts) != 2:
-                        continue
-                    sn_norm = parts[0].upper().replace(':', '').replace('-', '')
-                    ext = parts[1]
-                    if not sn_norm:
-                        continue
-                    entry = index.setdefault(sn_norm, {
-                        'cfg_done': False, 'ipe_done': False, 'failed': False,
-                        'failed_ts': '', 'last_ts': '',
-                    })
-                    if st == '完成':
-                        if ext in ('CFG', 'TXT'):
-                            entry['cfg_done'] = True
-                        elif ext in ('IPE', 'PAT', 'BIN'):
-                            entry['ipe_done'] = True
-                    elif any(k in st for k in fail_states):
-                        entry['failed'] = True
-                        # 记录最近一次失败时间（取更晚的）
-                        if ts and ts > entry['failed_ts']:
-                            entry['failed_ts'] = ts
-                    # v9.9e：最近一次传输时间（不论成功失败），供下发看板"最近时间"列
-                    if ts and ts > entry['last_ts']:
-                        entry['last_ts'] = ts
-        except Exception as e:
-            self.log_message("读取传输日志失败: {}".format(e))
-        return index
+        """传输日志 → SN 索引（实现见 device_assets.py）。"""
+        return self._assets.load_transfer_index()
 
     def derive_device_status(self, sn, index=None):
-        """根据 SN 推导该设备开局状态（基于现有 TFTP 信号，无需改 ZTP 脚本）。
-        返回：待开局 / 已拉取配置 / 升级中 / 已下发配置 / 传输失败。
-        """
-        if not sn:
-            return '待开局'
-        sn_norm = sn.upper().replace(':', '').replace('-', '')
-        if not sn_norm:
-            return '待开局'
-        # 硬证据：configuration/end_<sn>.cfg 已存在（配置被设备拉走并重命名）
-        for d in (os.path.join(self.tftp_root_dir, 'configuration'), self.config_dir,
-                  os.path.join(self.tftp_root_dir, '配置文件'), os.path.join(self.tftp_root_dir, 'config')):
-            if d and os.path.isdir(d) and os.path.isfile(os.path.join(d, 'end_' + sn_norm + '.cfg')):
-                return '已下发配置'
-        if index is None:
-            index = self._load_transfer_index()
-        e = index.get(sn_norm)
-        if e:
-            if e['ipe_done']:
-                return '升级中'
-            if e['cfg_done']:
-                return '已拉取配置'
-            if e['failed']:
-                # 只有"本会话开始之后"发生的失败才显示为"传输失败"；
-                # 历史旧失败（前几次部署遗留）不计入，避免刚加进来的设备误报失败。
-                session_start = getattr(self, '_session_start', None)
-                if session_start is not None and e['failed_ts']:
-                    try:
-                        if e['failed_ts'] >= session_start.strftime('%Y-%m-%d %H:%M:%S'):
-                            return '传输失败'
-                    except Exception:
-                        # 时间戳解析异常时保守处理：仍按失败显示，避免漏报真失败
-                        return '传输失败'
-                # 历史旧失败：视为尚未在本轮部署，归为待开局
-                return '待开局'
-        return '待开局'
+        """按 SN 推导开局状态（实现见 device_assets.py；设备页与下发看板共用同一口径）。"""
+        return self._assets.derive_device_status(sn, index=index)
 
     def _status_tag(self, status):
         """状态文案 -> Treeview 行 tag（对应 create_device_tab 中的 tag_configure 配色）。"""
@@ -5784,60 +4792,11 @@ class ZTPIntegratedTool:
         self.init_default_models()
     
     def init_default_models(self):
-        """初始化默认设备型号模板"""
-        # 初始化设备型号字典
+        """初始化默认设备型号模板（默认值见 model_store.DEFAULT_MODELS）。"""
         if not hasattr(self, 'device_models'):
-            # 命令统一使用 {ipe}/{patch} 占位符，生成脚本时按实际文件名填充。
-            # 不同型号(交换机/防火墙)命令不同、介质不同(flash:/ 与 cfa0:/)，均在此按型号配置。
-            self.device_models = {
-                "H3C S5560": {
-                    "series": "H3C",
-                    "default_version": "s5560-cmw710-boot-r6555p01.bin",
-                    "upgrade_command": "boot-loader file flash:/{ipe} main",
-                    "upgrade_with_patch_command": "boot-loader file flash:/{ipe} patch flash:/{patch} main",
-                    "reboot_command": "reboot force",
-                    "default_patch": "s5560-cmw710-system-patch-r6555p01hs01.bin",
-                    "patch_command": "install activate patch flash:/{patch} all main",
-                    "commit_command": "install commit"
-                },
-                "H3C S5130": {
-                    "series": "H3C",
-                    "default_version": "s5130-cmw710-boot-r3507p09.bin",
-                    "upgrade_command": "boot-loader file flash:/{ipe} main",
-                    "upgrade_with_patch_command": "boot-loader file flash:/{ipe} patch flash:/{patch} main",
-                    "reboot_command": "reboot force",
-                    "default_patch": "s5130-cmw710-system-patch-r3507p09hs01.bin",
-                    "patch_command": "install activate patch flash:/{patch} all main",
-                    "commit_command": "install commit"
-                },
-
-                "H3C S6800G": {
-                    "series": "H3C",
-                    "default_version": "S6800G-CMW710-R8307P60.ipe",
-                    "upgrade_command": "boot-loader file flash:/{ipe} all main",
-                    "upgrade_with_patch_command": "boot-loader file flash:/{ipe} patch flash:/{patch} all main",
-                    "reboot_command": "reboot force",
-                    "default_patch": "s6800g-cmw710-system-patch-r8307p60hs01.bin",
-                    "patch_command": "install activate patch flash:/{patch} all main",
-                    "commit_command": "install commit"
-                },
-
-                # 防火墙示例: 介质为 cfa0:/，命令与交换机不同，按型号独立配置
-                "H3C F5000": {
-                    "series": "H3C",
-                    "default_version": "F5000-CMW710-R9333P21.ipe",
-                    "upgrade_command": "boot-loader file cfa0:/{ipe} all main",
-                    "upgrade_with_patch_command": "boot-loader file cfa0:/{ipe} patch cfa0:/{patch} all main",
-                    "reboot_command": "reboot force",
-                    "default_patch": "",
-                    "patch_command": "install activate patch cfa0:/{patch} all main",
-                    "commit_command": "install commit"
-                }
-            }
-        
+            self.device_models = default_models()
         # 更新型号列表显示
         self.update_model_list()
-    
     def update_model_list(self):
         """更新设备型号列表显示"""
         # 清空现有项目
@@ -5866,6 +4825,7 @@ class ZTPIntegratedTool:
         - 打开自动加载：__init__ 里 load_config() 已读取本文件
         - 外部改文件 -> 点『刷新』重新加载
         - 前端改信息 -> 点『保存配置』写回本文件
+        空值清洗口径见 model_store.normalize_models。
         """
         try:
             if not os.path.exists(self.config_file):
@@ -5873,20 +4833,12 @@ class ZTPIntegratedTool:
                 return
             with open(self.config_file, 'r', encoding='utf-8') as f:
                 config = json.load(f)
-            models = config.get('device_models', {})
-            # 统一清理空值，避免写入 nan/None 等字符串
-            for model_info in models.values():
-                for key in ('series', 'default_version', 'upgrade_command',
-                            'upgrade_with_patch_command', 'reboot_command',
-                            'default_patch', 'patch_command', 'commit_command'):
-                    if key in model_info:
-                        model_info[key] = _format_field(model_info[key])
+            models = normalize_models(config.get('device_models', {}))
             self.device_models = models
             self.update_model_list()
             self.log_message("型号数据已从 %s 重新加载（%d 个型号）" % (self.config_file, len(models)))
         except Exception as e:
             messagebox.showerror("刷新失败", "读取配置文件失败：%s" % str(e))
-    
     def add_model(self):
         """添加新设备型号"""
         dialog = ModelDialog(self.root, "添加设备型号")
@@ -6009,137 +4961,49 @@ class ZTPIntegratedTool:
             self.prompt_regenerate_after_change("已批量删除 {} 个设备型号".format(deleted))
     
     def _import_models_from_rows(self, headers, rows):
-        """从 (headers, rows) 解析设备型号，写入 self.device_models，返回 (imported, skipped)。
+        """从 (headers, rows) 解析型号并入 self.device_models（列别名/去重/缺省见 model_store.py）。
 
-        列名支持多别名（如 型号名称/设备型号/型号 都映射到 model_name）。
+        返回 (imported, skipped)。
         """
-        col = {h: i for i, h in enumerate(headers)}
-        imported = 0
-        skipped = 0
-        for r in rows:
-            model_name = (_cell_str(r, col, '型号名称')
-                          or _cell_str(r, col, '设备型号')
-                          or _cell_str(r, col, '型号'))
-            if not model_name:
-                continue
-            if model_name in self.device_models:
-                skipped += 1
-                continue
-            self.device_models[model_name] = {
-                'series': _cell_str(r, col, '系列') or _cell_str(r, col, '设备系列') or '导入型号',
-                'default_version': _cell_str(r, col, '默认版本文件') or _cell_str(r, col, '版本文件'),
-                'upgrade_command': _cell_str(r, col, '升级命令'),
-                'upgrade_with_patch_command': _cell_str(r, col, '升级+补丁命令') or _cell_str(r, col, '升级补丁合一命令'),
-                'reboot_command': _cell_str(r, col, '重启命令') or 'reboot force',
-                'default_patch': _cell_str(r, col, '默认补丁文件') or _cell_str(r, col, '补丁文件'),
-                'patch_command': _cell_str(r, col, '补丁命令'),
-                'commit_command': _cell_str(r, col, '提交命令') or 'install commit',
-            }
-            imported += 1
-        return imported, skipped
+        return merge_from_rows(headers, rows, self.device_models)
 
     def import_models_from_file(self):
-        """批量导入设备型号"""
+        """批量导入设备型号（文件解析见 model_store.py，本方法只管选文件与提示）。"""
         file_path = filedialog.askopenfilename(
             title="选择型号文件",
             filetypes=[
-                ("Excel文件", "*.xlsx"), 
+                ("Excel文件", "*.xlsx"),
                 ("CSV文件", "*.csv"),
-                ("JSON文件", "*.json"), 
+                ("JSON文件", "*.json"),
                 ("所有文件", "*.*")]
         )
-        
+
         if not file_path:
             return
-        
-        try:
-            imported_count = 0
-            skipped_count = 0
-            
-            if file_path.endswith('.xlsx'):
-                # 处理Excel文件（pandas 优先，无 pandas 时回退纯标准库解析）
-                try:
-                    import pandas as pd
-                    df = None
-                    for engine in ('openpyxl', 'xlrd'):
-                        try:
-                            df = pd.read_excel(file_path, engine=engine)
-                            break
-                        except Exception:
-                            continue
-                    if df is None:
-                        raise Exception("无法读取Excel文件，请检查文件格式")
-                    headers = [str(c) for c in df.columns]
-                    rows = []
-                    for _, row in df.iterrows():
-                        rows.append(['' if v is None else str(v).strip() for v in row.tolist()])
-                    imp, skip = self._import_models_from_rows(headers, rows)
-                    imported_count += imp
-                    skipped_count += skip
-                except ImportError:
-                    # 回退：纯标准库解析我们自己导出的 xlsx
-                    try:
-                        headers, rows = read_xlsx_simple(file_path)
-                        imp, skip = self._import_models_from_rows(headers, rows)
-                        imported_count += imp
-                        skipped_count += skip
-                    except Exception as e2:
-                        messagebox.showerror("错误", "读取型号Excel失败（pandas/openpyxl 未安装）：{}".format(str(e2)))
-                        return
-                except Exception as e:
-                    messagebox.showerror("错误", "读取型号Excel失败：{}".format(str(e)))
-                    return
 
-            elif file_path.endswith('.csv'):
-                # 处理CSV文件（纯标准库 csv，多编码尝试，无 pandas 依赖）
-                try:
-                    import csv as _csv
-                    encodings = ['utf-8-sig', 'utf-8', 'gbk', 'gb2312']
-                    parsed = None
-                    for enc in encodings:
-                        try:
-                            with open(file_path, 'r', encoding=enc, newline='') as f:
-                                parsed = list(_csv.reader(f))
-                            break
-                        except Exception:
-                            continue
-                    if not parsed:
-                        raise Exception("无法读取CSV文件，请检查文件编码")
-                    headers = parsed[0] if parsed else []
-                    rows = parsed[1:] if len(parsed) > 1 else []
-                    imp, skip = self._import_models_from_rows(headers, rows)
-                    imported_count += imp
-                    skipped_count += skip
-                except Exception as e:
-                    messagebox.showerror("错误", "读取型号CSV失败：{}".format(str(e)))
-                    return
-                    
-            elif file_path.endswith('.json'):
-                # 处理JSON文件
-                with open(file_path, 'r', encoding='utf-8') as f:
-                    imported_models = json.load(f)
-                
-                for model_name, model_info in imported_models.items():
-                    if model_name not in self.device_models:
-                        self.device_models[model_name] = model_info
-                        imported_count += 1
-                    else:
-                        skipped_count += 1
-            
+        try:
+            if file_path.lower().endswith('.json'):
+                imported_count, skipped_count = merge_from_json(
+                    load_models_file(file_path), self.device_models)
+            else:
+                headers, rows = read_models_table(file_path)
+                imported_count, skipped_count = merge_from_rows(
+                    headers, rows, self.device_models)
+
             self.update_model_list()
             self.log_message("批量导入型号完成: 导入{}个，跳过{}个".format(imported_count, skipped_count))
-            messagebox.showinfo("导入完成", "成功导入 {} 个型号\n跳过重复型号 {} 个".format(imported_count, skipped_count))
+            messagebox.showinfo("导入完成", "成功导入 {} 个型号\n跳过重复型号 {} 个".format(
+                imported_count, skipped_count))
             self.prompt_regenerate_after_change("批量导入型号 {} 个".format(imported_count))
-            
+
         except Exception as e:
             messagebox.showerror("导入失败", "导入型号失败：{}".format(str(e)))
-    
     def export_models_to_file(self):
-        """导出设备型号到文件"""
-        if not self.device_models:
+        """导出设备型号到文件（序列化见 model_store.py，本方法只管选文件与提示）。"""
+        if not getattr(self, 'device_models', None):
             messagebox.showwarning("警告", "没有型号数据可导出")
             return
-        
+
         file_path = filedialog.asksaveasfilename(
             title="导出型号列表",
             defaultextension=".xlsx",
@@ -6150,70 +5014,24 @@ class ZTPIntegratedTool:
                 ("所有文件", "*.*")
             ]
         )
-        
+
         if not file_path:
             return
-        
+
         try:
-            if file_path.endswith('.xlsx'):
-                # 导出Excel文件（纯标准库，无 pandas/openpyxl 依赖）
-                try:
-                    data = []
-                    for model_name, model_info in self.device_models.items():
-                        data.append([
-                            model_name,
-                            model_info.get('series', ''),
-                            model_info.get('default_version', ''),
-                            model_info.get('upgrade_command', ''),
-                            model_info.get('upgrade_with_patch_command', ''),
-                            model_info.get('reboot_command', ''),
-                            model_info.get('default_patch', ''),
-                            model_info.get('patch_command', ''),
-                            model_info.get('commit_command', ''),
-                        ])
-                    headers = ['型号名称', '系列', '默认版本文件', '升级命令', '升级+补丁命令',
-                               '重启命令', '默认补丁文件', '补丁命令', '提交命令']
-                    write_xlsx(file_path, headers, data, sheet_name='设备型号列表')
-                except Exception as e:
-                    messagebox.showerror("错误", "导出Excel文件失败: {}".format(str(e)))
-                    return
-                    
-            elif file_path.endswith('.csv'):
-                # 导出CSV文件（纯标准库 csv，无 pandas 依赖）
-                try:
-                    import csv as _csv
-                    fieldnames = ['型号名称', '系列', '默认版本文件', '升级命令', '升级+补丁命令',
-                                  '重启命令', '默认补丁文件', '补丁命令', '提交命令']
-                    with open(file_path, 'w', encoding='utf-8-sig', newline='') as f:
-                        writer = _csv.DictWriter(f, fieldnames=fieldnames)
-                        writer.writeheader()
-                        for model_name, model_info in self.device_models.items():
-                            writer.writerow({
-                                '型号名称': model_name,
-                                '系列': model_info.get('series', ''),
-                                '默认版本文件': model_info.get('default_version', ''),
-                                '升级命令': model_info.get('upgrade_command', ''),
-                                '升级+补丁命令': model_info.get('upgrade_with_patch_command', ''),
-                                '重启命令': model_info.get('reboot_command', ''),
-                                '默认补丁文件': model_info.get('default_patch', ''),
-                                '补丁命令': model_info.get('patch_command', ''),
-                                '提交命令': model_info.get('commit_command', ''),
-                            })
-                except Exception as e:
-                    messagebox.showerror("错误", "导出CSV文件失败: {}".format(str(e)))
-                    return
-                    
-            elif file_path.endswith('.json'):
-                # 导出JSON文件
-                with open(file_path, 'w', encoding='utf-8') as f:
-                    json.dump(self.device_models, f, ensure_ascii=False, indent=2)
-            
+            low = file_path.lower()
+            if low.endswith('.csv'):
+                write_models_csv(file_path, self.device_models)
+            elif low.endswith('.json'):
+                write_models_json(file_path, self.device_models)
+            else:
+                write_models_xlsx(file_path, self.device_models)
+
             self.log_message("已导出型号列表到: {}".format(file_path))
             messagebox.showinfo("导出成功", "型号列表已导出到:\n{}".format(file_path))
-            
+
         except Exception as e:
             messagebox.showerror("导出失败", "导出型号列表失败：{}".format(str(e)))
-    
     def create_script_tab(self, parent=None):
         if parent is None:
             parent = self.content_area
@@ -9058,23 +7876,8 @@ class ZTPIntegratedTool:
         return "%dh %dm %ds" % (hours, minutes, sec)
     
     def _infer_device_from_filename(self, filename):
-        """根据文件名反推设备 SN 与设备名称"""
-        base = os.path.basename(filename or "")
-        if not base:
-            return "", ""
-        # 优先匹配已录入设备中的 config_file / version_file / patch_file
-        for dev_name, dev in getattr(self, 'devices', {}).items():
-            for key in ('config_file', 'version_file', 'patch_file'):
-                f = dev.get(key, '')
-                if f and os.path.basename(f) == base:
-                    return dev.get('sn', ''), dev_name
-        # 配置文件名通常就是 SN.cfg，尝试提取 SN
-        if base.lower().endswith('.cfg'):
-            sn = base[:-4]
-            if sn:
-                return sn, ""
-        return "", ""
-    
+        """按文件名反推 SN 与设备名（实现见 device_assets.py）。"""
+        return self._assets.infer_device_from_filename(filename)
     def _human_size(self, size):
         """字节转人类可读"""
         try:
@@ -9482,35 +8285,8 @@ class ZTPIntegratedTool:
             messagebox.showerror("导入失败", f"导入设备列表失败: {str(e)}")
     
     def _find_config_file_for_sn(self, sn):
-        """根据 SN 在配置目录里找配置文件：返回 {SN}.cfg / {SN}.txt 的文件名，找不到返回空串。
-        单设备添加 (on_sn_changed) 与粘贴SN批量建 (paste_sn_add_devices) 共用此逻辑。"""
-        if not sn:
-            return ""
-        # 优先用户自定义的配置目录
-        config_dirs = []
-        custom = getattr(self, 'config_dir', None)
-        if custom:
-            config_dirs.append(custom)
-        # 备选默认目录（项目约定，见下方打包/部署笔记）
-        config_dirs.extend(["configuration", "配置文件", "config"])
-        for d in config_dirs:
-            if d and os.path.isdir(d):
-                for ext in (".cfg", ".txt"):
-                    p = os.path.join(d, f"{sn}{ext}")
-                    if os.path.isfile(p):
-                        return f"{sn}{ext}"
-                # v9.8b：设备已开局时原名被 rename 成 end_<原名>，磁盘上只剩 end_ 文件。
-                # 此时仍按 end_ 填，避免脚本生成兜底成 {SN}.cfg 导致 TFTP 404。
-                for ext in (".cfg", ".txt"):
-                    p = os.path.join(d, f"end_{sn}{ext}")
-                    if os.path.isfile(p):
-                        try:
-                            self.log_message(
-                                "SN {} 只剩 end_{}{}（这台已开局过）；重新开局请先「清空已下发标记」".format(sn, sn, ext))
-                        except Exception:
-                            pass
-                        return f"end_{sn}{ext}"
-        return ""
+        """按 SN 定位配置文件名（实现见 device_assets.py）。"""
+        return self._assets.find_config_file_for_sn(sn)
 
     def ensure_device_template(self):
         """首次启动自动在 exe 同目录生成「设备导入模板.xlsx」（无 pandas 依赖）。"""
@@ -11925,131 +10701,14 @@ class ModelDialog:
 # read_xlsx_simple 解析我们自己导出的这种格式即可。
 # =====================================================================
 
-def _xml_escape(s):
-    """转义 XML 文本中的特殊字符。"""
-    return (str(s).replace('&', '&amp;').replace('<', '&lt;')
-            .replace('>', '&gt;').replace('"', '&quot;'))
-
-
-def write_xlsx(path, headers, rows, sheet_name="Sheet1"):
-    """用标准库 zipfile 写出最小可打开的 .xlsx（inlineStr，无 sharedStrings）。
-
-    headers: 表头列表；rows: 二维数据（每行与 headers 等长或更长均可）。
-    数字按 <v> 写入，其余按 inlineStr 文本写入。
-    """
-    import zipfile
-
-    def col_letter(idx):
-        s = ""
-        n = idx
-        while n > 0:
-            n, r = divmod(n - 1, 26)
-            s = chr(65 + r) + s
-        return s
-
-    def sheet_xml():
-        out = ['<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
-               '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>']
-        all_rows = [list(headers)] + [list(r) for r in rows]
-        for ri, row in enumerate(all_rows, start=1):
-            out.append('<row r="%d">' % ri)
-            for ci, val in enumerate(row, start=1):
-                ref = "%s%d" % (col_letter(ci), ri)
-                if isinstance(val, bool):
-                    out.append('<c r="%s" t="inlineStr"><is><t xml:space="preserve">%s</t></is></c>' % (ref, _xml_escape(val)))
-                elif isinstance(val, (int, float)):
-                    out.append('<c r="%s"><v>%s</v></c>' % (ref, val))
-                else:
-                    out.append('<c r="%s" t="inlineStr"><is><t xml:space="preserve">%s</t></is></c>' % (ref, _xml_escape(val)))
-            out.append('</row>')
-        out.append('</sheetData></worksheet>')
-        return "".join(out)
-
-    ct = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-          '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
-          '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
-          '<Default Extension="xml" ContentType="application/xml"/>'
-          '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
-          '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
-          '</Types>')
-    rels = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>')
-    wb = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-          '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
-          'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
-          '<sheets><sheet name="%s" sheetId="1" r:id="rId1"/></sheets></workbook>' % _xml_escape(sheet_name))
-    wb_rels = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-               '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-               '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>')
-
-    with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as z:
-        z.writestr('[Content_Types].xml', ct)
-        z.writestr('_rels/.rels', rels)
-        z.writestr('xl/workbook.xml', wb)
-        z.writestr('xl/_rels/workbook.xml.rels', wb_rels)
-        z.writestr('xl/worksheets/sheet1.xml', sheet_xml())
-
-
-def read_xlsx_simple(path):
-    """只读我们自己导出的 inlineStr 格式 xlsx，返回 (headers, rows)。
-
-    仅解析第一行表头与后续数据行，不依赖 pandas/openpyxl。
-    """
-    import zipfile
-    import xml.etree.ElementTree as ET
-
-    ns = '{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
-    with zipfile.ZipFile(path) as z:
-        xml_text = z.read('xl/worksheets/sheet1.xml').decode('utf-8')
-    root = ET.fromstring(xml_text)
-    data = root.find('%ssheetData' % ns)
-    rows = []
-    for row in data.findall('%srow' % ns):
-        cells = []
-        for c in row.findall('%sc' % ns):
-            t = c.find('%sis/%st' % (ns, ns))
-            v = c.find('%sv' % ns)
-            if t is not None and t.text is not None:
-                cells.append(t.text)
-            elif v is not None and v.text is not None:
-                cells.append(v.text)
-            else:
-                cells.append('')
-        rows.append(cells)
-    headers = rows[0] if rows else []
-    body = rows[1:] if len(rows) > 1 else []
-    return headers, body
-
-
-def _cell_str(row, col_map, key):
-    """按列名从 read_xlsx_simple 返回的行里取单元格字符串（空/nan 转空串）。"""
-    idx = col_map.get(key)
-    if idx is None or idx >= len(row):
-        return ''
-    v = row[idx]
-    if v is None:
-        return ''
-    s = str(v).strip()
-    if s.lower() in ('nan', 'none', 'null', '<na>'):
-        return ''
-    return s
-
-
-def _format_field(value):
-    """统一字段显示：空值、NaN、None 等统一显示为空字符串"""
-    if value is None:
-        return ""
-    try:
-        import pandas as pd
-        if pd.isna(value):
-            return ""
-    except Exception:
-        pass
-    s = str(value).strip()
-    if s.lower() in ("nan", "none", "null", "<na>"):
-        return ""
-    return s
+# ---- 通用 xlsx 读写与型号库已抽离（v1/v2 共用）----
+# xlsx_io: 纯标准库最小 xlsx 读写；model_store: 型号模板 + 导入合并 + 导出序列化。
+from xlsx_io import (cell_str as _cell_str, format_field as _format_field,
+                     read_xlsx_simple, write_xlsx)
+from model_store import (default_models, load_models_file, merge_from_json,
+                         merge_from_rows, model_names, normalize_models,
+                         read_models_table, write_models_csv, write_models_json,
+                         write_models_xlsx)
 
 
 def _ensure_all_runtime_dirs():

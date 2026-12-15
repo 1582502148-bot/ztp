@@ -11,6 +11,16 @@ updater.py text eol=crlf
 ztp_recall.py text eol=lf
 auto_recall.py text eol=lf
 netconf_client.py text eol=lf
+bus.py text eol=lf
+dhcp_service.py text eol=lf
+tftp_service.py text eol=lf
+device_assets.py text eol=lf
+deploy_preflight.py text eol=lf
+xlsx_io.py text eol=lf
+model_store.py text eol=lf
+v2/backend/*.py text eol=lf
+v2/backend/api/*.py text eol=lf
+v2/desktop.py text eol=lf
 
 *.ipe binary
 *.bin binary

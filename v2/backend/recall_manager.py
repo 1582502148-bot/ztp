@@ -1,0 +1,312 @@
+# -*- coding: utf-8 -*-
+"""配置回采管理（v2）：recall_config.json 读写 + 并发 SSH 回采 + 比对 + 存档。
+
+复用 ztp_recall 的全部纯函数（ssh_recall_commands / compare_configs /
+find_config_block / extract_ssh_creds_from_cfg），不重复造轮子。
+
+安全约束
+--------
+  · 密码只用于 SSH 连接，任何 view/diff 接口都不回传（has_pwd 布尔代替）；
+  · 更新凭据时 pwd 传空表示「保留旧密码」，不会被覆盖成空；
+  · 回采在后台线程池执行（paramiko 阻塞 IO），进度经 bus 推 WS，不卡事件循环。
+"""
+
+import json
+import os
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+from bus import bus
+import ztp_recall
+
+DEFAULT_COMMANDS = ['dis cur', 'dis version', 'dis dev man', 'dis ll ne l']
+
+
+class RecallManager(object):
+    def __init__(self, state):
+        self.state = state
+        self._lock = threading.RLock()
+        self.results = {}
+        self.running = False
+        self.stop_flag = False
+        self._worker = None
+
+    @property
+    def path(self):
+        return os.path.join(self.state.tftp_root, 'recall_config.json')
+
+    @property
+    def out_dir(self):
+        return os.path.join(self.state.tftp_root, 'recall_outputs')
+
+    # ------------------------------------------------------------------ 配置
+    def load(self):
+        cfg = {'ips': {}, 'commands': list(DEFAULT_COMMANDS), 'total_timeout': 120,
+               'read_timeout': 8, 'concurrency': 10, 'creds': {}}
+        try:
+            if os.path.isfile(self.path):
+                with open(self.path, 'r', encoding='utf-8') as f:
+                    d = json.load(f)
+                if isinstance(d, dict):
+                    cfg['ips'] = d.get('ips') or {}
+                    cmds = [c for c in (d.get('commands') or [])
+                            if isinstance(c, str) and c.strip() and c.strip() != 'scr dis']
+                    cfg['commands'] = cmds or list(DEFAULT_COMMANDS)
+                    cfg['total_timeout'] = int(d.get('total_timeout') or 120)
+                    cfg['read_timeout'] = int(d.get('read_timeout') or 8)
+                    cfg['concurrency'] = max(1, min(int(d.get('concurrency') or 10), 50))
+                    cfg['creds'] = d.get('creds') or {}
+        except Exception:
+            pass
+        return cfg
+
+    def save(self, cfg):
+        try:
+            with open(self.path, 'w', encoding='utf-8') as f:
+                json.dump(cfg, f, ensure_ascii=False, indent=2)
+        except Exception as e:
+            bus.log('ERROR', '[回采] 保存配置失败：%s' % e, source='RECALL')
+
+    # ------------------------------------------------------------------ 视图
+    def view(self):
+        cfg = self.load()
+        devices = []
+        for name, dev in self.state.devices.items():
+            cred = (cfg['creds'].get(name) or {})
+            res = self.results.get(name) or {}
+            devices.append({
+                'device_name': name,
+                'sn': dev.get('sn') or '',
+                'model': dev.get('model') or '',
+                'config_file': dev.get('config_file') or '',
+                'ip': cfg['ips'].get(name) or '',
+                'user': cred.get('user') or '',
+                'has_pwd': bool(cred.get('pwd')),
+                'state': res.get('state') or '',
+                'result': res.get('result'),
+                'error': res.get('error') or '',
+            })
+        return {
+            'commands': cfg['commands'],
+            'total_timeout': cfg['total_timeout'],
+            'read_timeout': cfg['read_timeout'],
+            'concurrency': cfg['concurrency'],
+            'devices': devices,
+            'running': self.running,
+            'out_dir': self.out_dir,
+        }
+
+    def update_settings(self, data):
+        cfg = self.load()
+        if 'commands' in data:
+            cmds = [c.strip() for c in (data.get('commands') or []) if c and c.strip()]
+            cfg['commands'] = cmds or list(DEFAULT_COMMANDS)
+        for key, lo, hi in (('total_timeout', 10, 1800), ('read_timeout', 1, 120), ('concurrency', 1, 50)):
+            if key in data:
+                try:
+                    cfg[key] = max(lo, min(int(data[key]), hi))
+                except Exception:
+                    return {'ok': False, 'message': '%s 必须是整数' % key}
+        self.save(cfg)
+        return {'ok': True, 'message': '回采参数已保存'}
+
+    def update_device(self, name, data):
+        if name not in self.state.devices:
+            return {'ok': False, 'message': '设备不存在：%s' % name}
+        cfg = self.load()
+        if 'ip' in data:
+            cfg['ips'][name] = (data.get('ip') or '').strip()
+        cred = cfg['creds'].setdefault(name, {'user': '', 'pwd': ''})
+        if 'user' in data:
+            cred['user'] = (data.get('user') or '').strip()
+        # pwd 传空 = 保留旧密码（前端掩码框未改动时不会误清空）
+        if data.get('pwd'):
+            cred['pwd'] = data['pwd']
+        self.save(cfg)
+        return {'ok': True, 'message': '已保存 %s 的回采凭据' % name}
+
+    def _issued_path(self, dev):
+        """下发配置路径——比对 / 凭据提取 / IP候选 的唯一入口（与 v1 同口径）。
+
+        v9.8 铁律：设备经 TFTP 拉走配置后，服务器把 configuration/<原名>.cfg
+        rename 成 end_<原名>.cfg，原文件随即不存在。只认 config_file 原名会把
+        每次开局都判成「未找到下发配置」→ 比对全量漏刷（假故障）。
+
+        候选 = end_ 前缀 + 原名（config_file 与按 SN 推导两路都算），
+        命中者取 mtime 最新：第二轮开局时 end_=上轮旧配置、{SN}.cfg=本轮新配置，
+        新的才是本轮真正下发的那份（end_ 已存在时 TFTP 跳过重命名，新配置留原名）。
+        """
+        dev = dev if isinstance(dev, dict) else {}
+        sn = (dev.get('sn') or '').strip()
+        fname = (dev.get('config_file') or '').strip()
+        base = self.state.config_dir
+        cands = []
+
+        def _add(p):
+            if p and p not in cands:
+                cands.append(p)
+
+        if fname:
+            fb = os.path.basename(fname)
+            if not fb.lower().startswith('end_'):
+                _add(os.path.join(base, 'end_' + fb))
+            _add(os.path.join(base, fb))
+        if sn:
+            for ext in ('.cfg', '.txt', '.conf'):
+                _add(os.path.join(base, 'end_' + sn + ext))
+                _add(os.path.join(base, sn + ext))
+        hits = []
+        for p in cands:
+            try:
+                if os.path.isfile(p):
+                    hits.append((os.path.getmtime(p), p))
+            except Exception:
+                continue
+        if not hits:
+            return ''
+        if len(hits) == 1:
+            return hits[0][1]
+        # mtime 新者优先；mtime 相同则按 cands 顺序（end_ 在前）取
+        hits.sort(key=lambda h: (h[0], -cands.index(h[1])), reverse=True)
+        return hits[0][1]
+
+    def extract_creds(self, name):
+        """从下发配置里提取 SSH 凭据（v1 的「从下发配置提取」按钮）。"""
+        if name not in self.state.devices:
+            return {'ok': False, 'message': '设备不存在'}
+        dev = self.state.devices[name]
+        path = self._issued_path(dev)
+        if not path or not os.path.isfile(path):
+            return {'ok': False, 'message': '找不到 %s 的下发配置文件' % name}
+        try:
+            user, pwd = ztp_recall.extract_ssh_creds_from_cfg(path)
+        except Exception as e:
+            return {'ok': False, 'message': '提取失败：%s' % e}
+        cfg = self.load()
+        updated = {}
+        if user or pwd:
+            cred = cfg['creds'].setdefault(name, {'user': '', 'pwd': ''})
+            if user:
+                cred['user'] = user
+                updated['user'] = user
+            if pwd:
+                cred['pwd'] = pwd
+                updated['pwd'] = True
+        self.save(cfg)
+        if not updated:
+            return {'ok': False, 'message': '配置里没提取到明文 SSH 凭据（hash/cipher 不可逆，需手工填写）'}
+        return {'ok': True, 'message': '已提取：%s' % '、'.join(updated.keys()), 'updated': updated}
+
+    # ------------------------------------------------------------------ 回采
+    def _set_state(self, name, state, **kw):
+        with self._lock:
+            entry = self.results.setdefault(name, {})
+            entry['state'] = state
+            entry.update(kw)
+        bus.emit('recall.progress', {'device': name, 'state': state,
+                                     'result': kw.get('result'), 'error': kw.get('error') or ''},
+                 source='RECALL')
+
+    def run(self, names, compare=True):
+        if self.running:
+            return {'ok': False, 'message': '回采正在进行中'}
+        cfg = self.load()
+        todo = [n for n in names if n in self.state.devices]
+        if not todo:
+            return {'ok': False, 'message': '请先选择至少一台设备'}
+        self.running = True
+        self.stop_flag = False
+        self.results = {}
+        self._worker = threading.Thread(target=self._run_all, args=(todo, dict(cfg), bool(compare)), daemon=True)
+        self._worker.start()
+        return {'ok': True, 'message': '开始回采 %d 台设备（并发 %d）' % (len(todo), cfg['concurrency'])}
+
+    def stop(self):
+        self.stop_flag = True
+        return {'ok': True, 'message': '已请求停止（进行中的设备会跑完当前这台）'}
+
+    def _run_all(self, names, cfg, compare):
+        try:
+            with ThreadPoolExecutor(max_workers=cfg['concurrency']) as pool:
+                futures = [pool.submit(self._run_one, name, cfg, compare) for name in names]
+                for f in futures:
+                    f.result()
+        except Exception as e:
+            bus.log('ERROR', '[回采] 批处理异常：%s' % e, source='RECALL')
+        finally:
+            self.running = False
+            bus.emit('recall.done', {'total': len(names)}, source='RECALL')
+            bus.log('INFO', '[回采] 本批 %d 台设备回采结束' % len(names), source='RECALL')
+
+    def _run_one(self, name, cfg, compare):
+        if self.stop_flag:
+            self._set_state(name, '已跳过')
+            return
+        dev = self.state.devices[name]
+        ip = (cfg['ips'].get(name) or '').strip()
+        cred = cfg['creds'].get(name) or {}
+        user, pwd = cred.get('user') or '', cred.get('pwd') or ''
+        if not ip or not user:
+            self._set_state(name, '缺凭据', error='未配置管理IP或用户名')
+            return
+        self._set_state(name, '回采中')
+        try:
+            per_cmd, raw, error, truncated = ztp_recall.ssh_recall_commands(
+                ip, user, pwd, cfg['commands'], port=22,
+                connect_timeout=15, read_timeout=cfg['read_timeout'],
+                total_timeout=cfg['total_timeout'])
+        except Exception as e:
+            self._set_state(name, '失败', error=str(e))
+            return
+        if error and not raw:
+            self._set_state(name, '失败', error=error)
+            return
+        # 存档原始回采（供离线复比与 Diff）
+        os.makedirs(self.out_dir, exist_ok=True)
+        out_path = os.path.join(self.out_dir, '%s.txt' % name)
+        try:
+            with open(out_path, 'w', encoding='utf-8') as f:
+                f.write(raw)
+        except Exception:
+            pass
+        if not compare:
+            self._set_state(name, '已回采', output=out_path)
+            return
+        running_text = ztp_recall.find_config_block(per_cmd) or raw
+        issued_text = ''
+        issued_path = self._issued_path(dev)
+        if issued_path and os.path.isfile(issued_path):
+            try:
+                issued_text = ztp_recall.load_issued_config(issued_path)
+            except Exception:
+                issued_text = ''
+        result = ztp_recall.compare_configs(issued_text, running_text, expected_sysname=name)
+        self._set_state(name, '完成', result=result, output=out_path,
+                        error=error or ('回采可能不完整' if truncated else ''))
+
+    # ------------------------------------------------------------------ Diff
+    def diff(self, name):
+        """Monaco 双栏 Diff 数据：左=下发配置，右=回采运行配置。"""
+        if name not in self.state.devices:
+            return {'ok': False, 'message': '设备不存在'}
+        dev = self.state.devices[name]
+        issued_path = self._issued_path(dev)
+        issued = ''
+        if issued_path and os.path.isfile(issued_path):
+            try:
+                with open(issued_path, 'r', encoding='utf-8', errors='ignore') as f:
+                    issued = f.read()
+            except Exception:
+                pass
+        running = ''
+        out_path = os.path.join(self.out_dir, '%s.txt' % name)
+        if os.path.isfile(out_path):
+            try:
+                with open(out_path, 'r', encoding='utf-8', errors='ignore') as f:
+                    running = f.read()
+            except Exception:
+                pass
+        return {'ok': True, 'device': name, 'issued': issued, 'running': running,
+                'issued_path': issued_path, 'running_path': out_path,
+                'result': (self.results.get(name) or {}).get('result')}

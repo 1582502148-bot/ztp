@@ -156,18 +156,21 @@ check('原名存在时仍优先返回原名', name2 == '%s.cfg' % SN, str(name2)
 shutil.rmtree(root, ignore_errors=True)
 
 print('\n== ⑧ 源码静态：清理路径不再 os.remove end_ 文件 ==')
-with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'ztp_integrated_tool.py'),
-          encoding='utf-8') as f:
+_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# v2 起 end_ 回滚实现抽到 device_assets.py，静态断言改指实现模块（主程序只剩委托）
+with open(os.path.join(_root, 'device_assets.py'), encoding='utf-8') as f:
+    assets_src = f.read()
+with open(os.path.join(_root, 'ztp_integrated_tool.py'), encoding='utf-8') as f:
     content = f.read()
-i = content.find('def _restore_end_cfg_files(self')
-seg = content[i:content.find('\n    def _restore_end_cfg_for_sn', i)]
+i = assets_src.find('def restore_end_cfg_files(self')
+seg = assets_src[i:assets_src.find('\n    def restore_end_cfg_for_sn', i)]
 # 只匹配「调用形式」os.remove( ，避免命中 docstring/注释里提到的 os.remove 字样
-check('_restore_end_cfg_files 只 rename 不 remove', 'os.rename(' in seg and 'os.remove(' not in seg)
+check('restore_end_cfg_files 只 rename 不 remove', 'os.rename(' in seg and 'os.remove(' not in seg)
 i2 = content.find('def clear_deployed_markers(self')
 seg2 = content[i2:content.find('\n    def create_model_tab', i2)]
 check('clear_deployed_markers 不再 os.remove', 'os.remove(' not in seg2)
 check('全局无 _delete_end_cfg_for_sn 残留调用',
-      content.count('_delete_end_cfg_for_sn') <= 1)  # 仅注释里提到旧名
+      (content + assets_src).count('_delete_end_cfg_for_sn') <= 1)  # 仅注释里提到旧名
 
 print('\n== 总结 ==')
 if FAILS:
