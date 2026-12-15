@@ -92,7 +92,11 @@ python -m PyInstaller v2\build.spec --noconfirm
 ### 自动构建与在线更新
 
 `.github/workflows/build-v2.yml` 在推 `v*` 标签时自动：构建前端 → PyInstaller 打包 →
-压缩为 `ZTP_Tool.zip` → 上传到该标签的 Release。
+压缩为 `ZTP_Tool.zip` → 上传到该标签的 GitHub Release，并同步一份到 Gitee 发行版。
+
+要让 Gitee 自动同步生效，需在 GitHub 仓库 **Settings → Secrets and variables → Actions**
+新增仓库 Secret `GITEE_TOKEN`：去 Gitee「设置 → 私人令牌」生成一个，权限勾 `projects`。
+没配这个 Secret 时工作流仍会正常出 GitHub 包，只是跳过 Gitee 同步。
 
 程序内「检查更新」直接读 GitHub Release，因此发版时需满足：
 
