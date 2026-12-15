@@ -82,6 +82,7 @@ jobs:
             $createOut = curl.exe -s -X POST "https://gitee.com/api/v5/repos/$repo/releases" `
               --data-urlencode "access_token=$env:GITEE_TOKEN" `
               --data-urlencode "tag_name=$env:TAG" `
+              --data-urlencode "target_commitish=$env:TAG" `
               --data-urlencode "name=$env:TAG" `
               --data-urlencode "body=$body" `
               --data-urlencode "prerelease=false"
