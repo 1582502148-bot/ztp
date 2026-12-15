@@ -59,7 +59,7 @@ class UpdateManager(object):
             self._release = None
             self._has_update = False
             self._error = ''
-            self._message = '正在查询更新源（GitHub → Gitee）…'
+            self._message = '正在查询更新源（Gitee → GitHub）…'
             self._done = 0
             self._total = 0
         try:

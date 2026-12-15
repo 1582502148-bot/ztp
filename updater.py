@@ -153,13 +153,13 @@ def fetch_latest_release(repo=DEFAULT_REPO, timeout=8, source='github'):
 
 
 def fetch_latest_release_any(timeout=6):
-    """先 GitHub、失败再 Gitee（国内直连 GitHub 常超时）。
+    """先 Gitee、失败再 GitHub（国内直连 GitHub 常超时，Gitee 作为主源）。
 
     两边都失败时抛 UpdateError，把两个源的原因都带上，方便判断是网络还是没发版。
     """
     errors = []
-    for label, fn in (('GitHub', lambda: _fetch_github(timeout)),
-                      ('Gitee', lambda: _fetch_gitee(timeout))):
+    for label, fn in (('Gitee', lambda: _fetch_gitee(timeout)),
+                      ('GitHub', lambda: _fetch_github(timeout))):
         try:
             return fn()
         except Exception as e:

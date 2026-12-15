@@ -135,7 +135,7 @@ onBeforeUnmount(() => {
 
       <div v-if="state.phase === 'checking'" class="checking">
         <n-spin size="small" />
-        <span>正在查询更新源（GitHub → Gitee）…</span>
+        <span>正在查询更新源（Gitee → GitHub）…</span>
       </div>
       <n-alert v-else-if="state.phase === 'latest'" type="success" :show-icon="false">
         当前已是最新版本。

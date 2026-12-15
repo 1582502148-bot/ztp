@@ -102,8 +102,8 @@ python -m PyInstaller v2\build.spec --noconfirm
 - 仓库需为公开，否则匿名查询 Release 会 404。
 
 程序启动后会静默检查一次更新（打包版才会弹窗提示，源码运行只检查不替换）。
-更新源按 **GitHub → Gitee** 顺序尝试，国内直连 GitHub 超时会自动改用 Gitee Releases；
-因此想让国内用户也能自动更新，需要把 `ZTP_Tool.zip` 同样上传到 Gitee 的「发行版」。
+更新源按 **Gitee → GitHub** 顺序尝试（Gitee 为主源，国内直连更稳），Gitee 没发版或不可用时自动改用 GitHub Releases；
+因此想让用户优先走 Gitee，需要把 `ZTP_Tool.zip` 同样上传到 Gitee 的「发行版」。
 
 源码方式运行只能检查更新、不能自动替换：自动替换仅对打包后的 exe 生效。
 
