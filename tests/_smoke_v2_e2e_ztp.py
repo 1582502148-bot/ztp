@@ -352,6 +352,7 @@ try:
           and (df.get('running') or '').strip()
           and dres.get('missing') == [] and dres.get('extra_real') == [],
           (bool(df.get('issued')), bool(df.get('running')), dres.get('missing')))
+    check('E7 Diff has_result 回采后为 True', df.get('has_result') is True, df.get('has_result'))
 
     archive = os.path.join(tmp, 'recall_outputs', 'SW1.txt')
     check('E8 回采存档落盘且含运行配置',

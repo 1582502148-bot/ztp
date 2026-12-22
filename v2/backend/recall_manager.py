@@ -315,12 +315,19 @@ class RecallManager(object):
                 pass
         running = ''
         out_path = os.path.join(self.out_dir, '%s.txt' % name)
-        if os.path.isfile(out_path):
+        archived = os.path.isfile(out_path)
+        if archived:
             try:
                 with open(out_path, 'r', encoding='utf-8', errors='ignore') as f:
                     running = f.read()
             except Exception:
                 pass
+        res = self.results.get(name) or {}
+        # has_result 只看「有没有回采过」，不看运行配置是否为空：
+        # 存档文件存在（哪怕内容为空），或本次进程内已有 完成/已回采 记录，都算有结果。
+        # running 仍保持原文本语义，老调用方按 running 判空的行为不变。
+        has_result = archived or (res.get('state') in ('完成', '已回采'))
         return {'ok': True, 'device': name, 'issued': issued, 'running': running,
+                'has_result': has_result,
                 'issued_path': issued_path, 'running_path': out_path,
-                'result': (self.results.get(name) or {}).get('result')}
+                'result': res.get('result')}
