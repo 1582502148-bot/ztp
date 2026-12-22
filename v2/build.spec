@@ -16,6 +16,8 @@
 
 import os
 
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
+
 ROOT = os.path.dirname(os.path.abspath(SPECPATH))  # SPECPATH = v2/ 目录，其父即仓库根
 
 block_cipher = None
@@ -52,7 +54,8 @@ hidden = [
     # pywebview（Windows：WebView2 + winforms）
     'webview', 'webview.platforms.winforms', 'webview.platforms.edgechromium',
     'webview.platforms.mshtml', 'webview.js', 'webview.util',
-    'pythonnet', 'clr_loader',
+    # clr 是 pythonnet 的加载入口；hiddenimports 里有它才会触发 hook-clr / hook-clr_loader
+    'clr', 'pythonnet', 'clr_loader',
     # paramiko（NETCONF / SSH 回采）
     'paramiko', 'paramiko.transport', 'paramiko.channel', 'paramiko.client',
     'paramiko.ssh_exception', 'paramiko._winapi', 'paramiko.win_pageant', 'paramiko.win_openssh',
@@ -65,10 +68,25 @@ hidden = [
     'encodings.idna', 'encodings.punycode', 'encodings.utf_8', 'encodings.ascii',
 ]
 
+# ---------------------------------------------------------------- 窗口内核原生文件
+# pywebview 的 Windows 后端跑在 pythonnet / clr_loader 上，缺了这些原生文件就会在
+# webview.start 抛「Failed to resolve Python.Runtime.Loader.Initialize from …」，用户
+# 只能看到一句浏览器兜底提示，很难定位：
+#   pythonnet/runtime/Python.Runtime.dll        .NET 侧运行库（pythonnet.load 按包目录找）
+#   clr_loader/ffi/dlls/{amd64,x86}/ClrLoader.dll  netfx 的 AppDomain 垫片
+#   webview/lib/*.dll                            WebView2 互操作 + WebView2Loader
+# hooks-contrib 的 hook-clr / hook-clr_loader 与 pywebview 自带钩子一般能收集到，
+# 但前者依赖 import 图里出现 clr，这里显式再收一遍兜底。重复条目由 PyInstaller 的
+# normalize_toc 按 BINARY 优先去重，不会冲突。
+gui_datas = collect_data_files('pythonnet')
+gui_datas += collect_data_files('webview', subdir='lib')
+gui_binaries = collect_dynamic_libs('clr_loader')
+gui_binaries += collect_dynamic_libs('webview')
+
 a = Analysis(
     [os.path.join(ROOT, 'v2', 'desktop.py')],
     pathex=[ROOT, os.path.join(ROOT, 'v2')],
-    binaries=[],
+    binaries=gui_binaries,
     datas=[
         # 前端产物 → _MEIPASS/frontend/dist（只读资源，由后端托管）
         (os.path.join(ROOT, 'v2', 'frontend', 'dist'), 'frontend/dist'),
@@ -76,9 +94,10 @@ a = Analysis(
         (os.path.join(ROOT, 'assets', 'ztp_v2.ico'), 'assets'),
         # 更新日志 → _MEIPASS/CHANGELOG.md（界面「更新日志」读取）
         (os.path.join(ROOT, 'CHANGELOG.md'), '.'),
-    ],
+    ] + gui_datas,
     hiddenimports=hidden,
-    hookspath=[],
+    # hooks/ 里是仓库自带的钩子（hook-paramiko）；留空的话这些钩子不会生效
+    hookspath=[os.path.join(ROOT, 'hooks')],
     hooksconfig={},
     runtime_hooks=[],
     excludes=excluded_modules,

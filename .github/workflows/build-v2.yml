@@ -51,6 +51,22 @@ jobs:
       - name: PyInstaller 打包（onedir）
         run: python -m PyInstaller v2/build.spec --noconfirm
 
+      # 打包自检：窗口内核（pythonnet / clr_loader / WebView2）与前端产物缺一不可。
+      # 少一个 Python.Runtime.dll 或 ClrLoader.dll，用户侧只会在 webview.start 看到
+      # 「Failed to resolve Python.Runtime.Loader.Initialize」，所以在这里直接卡住构建。
+      - name: 校验随包运行库
+        shell: pwsh
+        run: |
+          $required = @(
+            'dist/ZTP_Tool/_internal/pythonnet/runtime/Python.Runtime.dll',
+            'dist/ZTP_Tool/_internal/clr_loader/ffi/dlls/amd64/ClrLoader.dll',
+            'dist/ZTP_Tool/_internal/webview/lib/Microsoft.Web.WebView2.WinForms.dll',
+            'dist/ZTP_Tool/_internal/frontend/dist/index.html'
+          )
+          $missing = @($required | Where-Object { -not (Test-Path -LiteralPath $_) })
+          if ($missing.Count -gt 0) { throw "打包缺少文件：`n$($missing -join "`n")" }
+          Write-Host '随包运行库齐全'
+
       # 资产名必须含 ztp_tool：更新器按这个规则挑目录包（updater.pick_dir_asset）
       - name: 压缩为 ZTP_Tool.zip
         run: Compress-Archive -Path dist/ZTP_Tool/* -DestinationPath dist/ZTP_Tool.zip -Force

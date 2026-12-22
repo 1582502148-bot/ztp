@@ -95,7 +95,7 @@ check('S1 桌面壳有 WebView2 预检与原生引导',
       and 'developer.microsoft.com/microsoft-edge/webview2' in desk_src)
 check('S1 桌面窗口失败自动转浏览器兜底',
       'def run_browser_mode' in desk_src and 'def guide_webview2_missing' in desk_src
-      and '已转用系统浏览器' in desk_src)
+      and '已改用系统浏览器' in desk_src)
 
 
 # ------------------------------------------------------------------ 夹具

@@ -89,6 +89,21 @@ python -m PyInstaller v2\build.spec --noconfirm
 数据目录是 **exe 同目录**（首次运行自动创建 `configuration/ scripts/ version/ logs/`），
 所以分发前不要把带现场数据的 `ztp_config.json` 打进包里。
 
+### Windows 首次运行注意
+
+桌面窗口用 pywebview 的 EdgeChromium 后端，底层是 pythonnet + .NET Framework，两个环境问题会让
+窗口起不来（只弹「Failed to resolve Python.Runtime.Loader.Initialize from …Python.Runtime.dll」）：
+
+- **zip 的「来自网络」标记**：浏览器下载的 zip 用资源管理器「全部解压缩」会把 Zone.Identifier
+  传播到每个文件，.NET 拒绝加载 `_internal\pythonnet\runtime\Python.Runtime.dll`。
+  程序启动时会自动删掉这些标记（等效 `Unblock-File`），无需手动处理；
+- **安装路径含中文**：clr_loader 0.2.x 的 netfx 垫片按系统 ANSI 代码页转换路径，中文路径必然加载失败。
+  程序会把运行库复制到 `%ProgramData%\ZTP\rt` 后再加载，但仍建议分发到 `D:\ZTP_Tool` 这类纯英文路径；
+- **.NET Framework 4.7.2+**（Win10 1803 / Win11 默认满足）：启动前会检测，缺失时弹窗引导安装 4.8。
+
+仍失败时可查 exe 同目录 `logs\desktop_error.log`，并会自动转用系统浏览器（TFTP/DHCP 与开局、回采
+照常运行，但设备导入/导出等依赖原生文件对话框的操作不可用）。
+
 ### 自动构建与在线更新
 
 `.github/workflows/build-v2.yml` 在推 `v*` 标签时自动：构建前端 → PyInstaller 打包 →
