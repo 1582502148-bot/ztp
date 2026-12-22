@@ -24,11 +24,20 @@ jobs:
           cache: npm
           cache-dependency-path: v2/frontend/package-lock.json
 
-      - name: 构建前端
+      - name: 安装前端依赖
+        working-directory: v2/frontend
+        run: npm ci
+
+      # 先做静态检查与单测，避免把事件归并 / 校验逻辑的回归打进取包
+      - name: 前端 lint 与单测
         working-directory: v2/frontend
         run: |
-          npm ci
-          npm run build
+          npm run lint
+          npm run test
+
+      - name: 构建前端
+        working-directory: v2/frontend
+        run: npm run build
 
       - uses: actions/setup-python@v5
         with:

@@ -143,8 +143,7 @@ async function loadAll() {
 async function loadNics() {
   nicBusy.value = true
   try {
-    const data = await get('/api/system/nic')
-    nics.value = data.nics || []
+    nics.value = await app.loadNics(true)
   } catch (e) {
     message.error(`网卡枚举失败：${e.message}`)
   } finally {
@@ -458,18 +457,6 @@ onBeforeUnmount(() => {
   gap: 12px;
   align-items: start;
 }
-.form-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 8px;
-}
-.form-row label {
-  flex: none;
-  width: 96px;
-  font-size: 12px;
-  color: var(--text-dim);
-}
 .pool-box {
   margin-top: 14px;
   border-top: 1px dashed var(--line);
@@ -532,26 +519,6 @@ onBeforeUnmount(() => {
   margin-bottom: 8px;
   padding-bottom: 8px;
   border-bottom: 1px solid var(--line-soft);
-}
-.msg-list {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin-bottom: 10px;
-}
-.msg {
-  font-size: 11.5px;
-  line-height: 1.5;
-  padding: 5px 9px;
-  border-radius: 7px;
-}
-.msg.err {
-  color: var(--err);
-  background: rgba(255, 107, 107, 0.1);
-}
-.msg.warn {
-  color: var(--warn);
-  background: rgba(245, 181, 68, 0.1);
 }
 .packet-row {
   display: flex;

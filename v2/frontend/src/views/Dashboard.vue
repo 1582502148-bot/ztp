@@ -38,8 +38,7 @@ async function loadPreflight() {
 async function loadNics() {
   nicBusy.value = true
   try {
-    const data = await get('/api/system/nic')
-    nics.value = data.nics || []
+    nics.value = await app.loadNics(true)
   } catch (e) {
     /* 网卡枚举失败不阻塞工作台 */
   } finally {

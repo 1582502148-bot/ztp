@@ -1,11 +1,12 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { NButton, NInput, NModal, NTag, useMessage } from 'naive-ui'
+import DataGrid from '../components/DataGrid.vue'
 import Icon from '../components/Icon.vue'
 import MonacoBox from '../components/MonacoBox.vue'
 import { get, post } from '../api'
 import { useAppStore } from '../stores/app'
-import { fmtDateTime } from '../utils/format'
+import { fmtBytes, fmtDateTime } from '../utils/format'
 
 const TABS = [
   { key: 'config', label: 'configuration', hint: '设备配置文件（.cfg / .txt），TFTP 按设备名下发' },
@@ -39,14 +40,17 @@ const stats = computed(() => {
   const preview = list.filter((e) => e.preview).length
   return { total: list.length, preview, size: data.value.total_size || 0 }
 })
-
-function fmtBytes(n) {
-  if (!n) return '0 B'
-  if (n < 1024) return `${n} B`
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
-  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(2)} MB`
-  return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`
-}
+const columns = [
+  { key: 'name', label: '名称', width: 'minmax(0, 2.4fr)' },
+  { key: 'label', label: '类型', width: '110px' },
+  { key: 'size', label: '大小', width: '110px' },
+  { key: 'mtime', label: '修改时间', width: '150px' },
+  { key: 'ops', label: '操作', width: '90px' },
+]
+const emptyText = computed(() => {
+  if (loading.value) return '正在读取目录…'
+  return keyword.value ? '没有匹配的文件' : '该目录为空——可把文件直接拷进去，或用其他页面生成/导入'
+})
 
 async function load() {
   loading.value = true
@@ -170,27 +174,34 @@ onMounted(load)
 
       <div class="file-dir mono ellipsis" :title="data.dir">{{ data.dir || '—' }}</div>
 
-      <div class="file-table">
-        <div class="file-row head">
-          <span>名称</span><span>类型</span><span>大小</span><span>修改时间</span><span>操作</span>
-        </div>
-        <div v-if="loading" class="pf-empty">正在读取目录…</div>
-        <div v-else-if="!entries.length" class="pf-empty">
-          {{ keyword ? '没有匹配的文件' : '该目录为空——可把文件直接拷进去，或用其他页面生成/导入' }}
-        </div>
-        <div v-for="e in entries" :key="e.name" class="file-row" :class="{ dim: !e.preview }">
-          <span class="ellipsis" :title="e.name">
-            <button class="file-name" type="button" @click="preview(e)">{{ e.name }}</button>
+      <DataGrid
+        :columns="columns"
+        :rows="entries"
+        row-key="name"
+        :row-class="(e) => (e.preview ? '' : 'dim')"
+        :empty="emptyText"
+      >
+        <template #cell-name="{ row }">
+          <span class="ellipsis" :title="row.name">
+            <button class="file-name" type="button" @click="preview(row)">{{ row.name }}</button>
           </span>
-          <span><n-tag size="tiny" :type="e.preview ? 'success' : 'default'">{{ e.label }}</n-tag></span>
-          <span class="mono muted">{{ e.dir ? '—' : fmtBytes(e.size) }}</span>
-          <span class="mono muted">{{ fmtDateTime(e.mtime) }}</span>
+        </template>
+        <template #cell-label="{ row }">
+          <n-tag size="tiny" :type="row.preview ? 'success' : 'default'">{{ row.label }}</n-tag>
+        </template>
+        <template #cell-size="{ row }">
+          <span class="mono muted">{{ row.dir ? '—' : fmtBytes(row.size) }}</span>
+        </template>
+        <template #cell-mtime="{ row }">
+          <span class="mono muted">{{ fmtDateTime(row.mtime) }}</span>
+        </template>
+        <template #cell-ops="{ row }">
           <span class="ops">
-            <button class="link-btn" type="button" @click="preview(e)">{{ e.preview ? '预览' : '仅目录' }}</button>
-            <button class="link-btn" type="button" title="复制文件名" @click="copyName(e)">复制</button>
+            <button class="link-btn" type="button" @click="preview(row)">{{ row.preview ? '预览' : '仅目录' }}</button>
+            <button class="link-btn" type="button" title="复制文件名" @click="copyName(row)">复制</button>
           </span>
-        </div>
-      </div>
+        </template>
+      </DataGrid>
       <div class="faint small" style="margin-top: 10px">
         configuration / scripts / version 就是 TFTP 实际服务的三个目录；点文件名可直接预览文本内容
       </div>
@@ -223,65 +234,12 @@ onMounted(load)
 </template>
 
 <style scoped>
-.tabs {
-  display: flex;
-  gap: 6px;
-}
-.tab {
-  height: 28px;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 12px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--elev-2);
-  color: var(--text-dim);
-  font-size: 12px;
-  font-family: var(--mono);
-}
-.tab:hover {
-  border-color: var(--text-faint);
-  color: var(--text);
-}
-.tab.active {
-  background: var(--brand-soft);
-  border-color: color-mix(in srgb, var(--brand) 55%, var(--line));
-  color: var(--brand);
-  font-weight: 600;
-}
 .file-dir {
   font-size: 11px;
   color: var(--text-faint);
   padding: 0 2px 8px;
 }
-.file-table {
-  border: 1px solid var(--line-soft);
-  border-radius: 10px;
-  overflow: hidden;
-}
-.file-row {
-  display: grid;
-  grid-template-columns: minmax(0, 2.4fr) 110px 110px 150px 90px;
-  gap: 10px;
-  align-items: center;
-  padding: 8px 12px;
-  border-bottom: 1px dashed var(--line-soft);
-  font-size: 12px;
-}
-.file-row:last-child {
-  border-bottom: none;
-}
-.file-row.head {
-  background: var(--elev-2);
-  color: var(--text-faint);
-  font-size: 11px;
-  border-bottom: 1px solid var(--line);
-}
-.file-row:not(.head):hover {
-  background: var(--hover);
-}
-.file-row.dim .file-name {
+.dim .file-name {
   color: var(--text-dim);
 }
 .file-name {
@@ -297,20 +255,6 @@ onMounted(load)
   white-space: nowrap;
 }
 .file-name:hover {
-  text-decoration: underline;
-}
-.ops {
-  display: flex;
-  gap: 10px;
-}
-.link-btn {
-  background: none;
-  border: none;
-  padding: 0;
-  color: var(--brand);
-  font-size: 12px;
-}
-.link-btn:hover {
   text-decoration: underline;
 }
 .file-editor {

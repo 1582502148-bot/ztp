@@ -26,7 +26,7 @@ onMounted(() => {
     <div class="main">
       <TopBar v-if="!popout" :title="current.title" :subtitle="current.subtitle" />
       <div class="content">
-        <component :is="current.component" v-bind="current.props || {}" />
+        <component :is="current.component" />
       </div>
     </div>
   </div>

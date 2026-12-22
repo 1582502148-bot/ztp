@@ -1,14 +1,25 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { NButton, NInput, NInputNumber, NModal, NSwitch, NTag, useMessage } from 'naive-ui'
+import DataGrid from '../components/DataGrid.vue'
 import DiffBox from '../components/DiffBox.vue'
 import Icon from '../components/Icon.vue'
-import { get, native, post, put } from '../api'
+import { get, post, put } from '../api'
 import { useAppStore } from '../stores/app'
 import { useEventsTick } from '../composables/useEventsTick'
 
 const app = useAppStore()
 const message = useMessage()
+
+const COLUMNS = [
+  { key: 'device_name', label: '设备名称', width: 'minmax(110px, 1fr)' },
+  { key: 'base', label: '基础配置', width: 'minmax(150px, 1.25fr)' },
+  { key: 'ip', label: '管理IP', width: 'minmax(126px, 1fr)' },
+  { key: 'user', label: 'SSH账号', width: 'minmax(104px, 0.85fr)' },
+  { key: 'pwd', label: 'SSH密码', width: 'minmax(118px, 0.95fr)' },
+  { key: 'result', label: '比对结果', width: 'minmax(108px, 0.95fr)' },
+  { key: 'ops', label: '操作', width: '84px' },
+]
 
 const devices = ref([])
 const commands = ref(['dis cur', 'dis version', 'dis dev man', 'dis ll ne l'])
@@ -64,17 +75,6 @@ async function load() {
   } catch (e) {
     message.error(`读取回采配置失败：${e.message}`)
   }
-}
-
-function toggleOne(name) {
-  const next = new Set(selected.value)
-  if (next.has(name)) next.delete(name)
-  else next.add(name)
-  selected.value = next
-}
-function toggleAll() {
-  if (selected.value.size === devices.value.length) selected.value = new Set()
-  else selected.value = new Set(devices.value.map((d) => d.device_name))
 }
 
 async function saveSettings() {
@@ -205,9 +205,6 @@ function openReport() {
   openDiff(target)
 }
 
-function stateType(s) {
-  return { 完成: 'success', 失败: 'error', 缺凭据: 'error', 回采中: 'warning', 已回采: 'info', 已跳过: 'default' }[s] || 'default'
-}
 function diffSummary(d) {
   const r = d.result
   if (!r) return ''
@@ -279,52 +276,69 @@ onMounted(() => {
     </section>
 
     <section class="card dev-card">
-      <div class="dev-table">
-        <div class="dev-row head">
-          <span class="chk"><input type="checkbox" :checked="selected.size === devices.length && devices.length > 0" @change="toggleAll" /></span>
-          <span>设备名称</span><span>基础配置</span><span>管理IP</span><span>SSH账号</span><span>SSH密码</span>
-          <span>比对结果</span><span>操作</span>
-        </div>
-        <div v-if="!devices.length" class="pf-empty">暂无设备，请先在「设备」页添加设备或导入表格。</div>
-        <div v-for="d in devices" :key="d.device_name" class="dev-row" :class="{ checked: selected.has(d.device_name) }">
-          <span class="chk"><input type="checkbox" :checked="selected.has(d.device_name)" @change="toggleOne(d.device_name)" /></span>
+      <DataGrid
+        :columns="COLUMNS"
+        :rows="devices"
+        row-key="device_name"
+        selectable
+        check-width="30px"
+        :selected="selected"
+        empty="暂无设备，请先在「设备」页添加设备或导入表格。"
+        min-width="1060px"
+        @update:selected="selected = $event"
+      >
+        <template #cell-device_name="{ row }">
           <span class="dev-name">
-            <span class="ellipsis" :title="d.device_name">{{ d.device_name }}</span>
-            <span class="faint small ellipsis">{{ d.state || '待回采' }}</span>
+            <span class="ellipsis" :title="row.device_name">{{ row.device_name }}</span>
+            <span class="faint small ellipsis">{{ row.state || '待回采' }}</span>
           </span>
-          <span class="faint small ellipsis" :title="`${d.sn || ''} ${d.model || ''}`">{{ d.sn || '—' }} · {{ d.model || '—' }}</span>
-          <n-input v-model:value="d.ip" size="tiny" placeholder="管理IP" @blur="saveDevice(d)" />
-          <n-input v-model:value="d.user" size="tiny" placeholder="账号" @blur="saveDevice(d)" />
+        </template>
+        <template #cell-base="{ row }">
+          <span class="faint small ellipsis" :title="`${row.sn || ''} ${row.model || ''}`">
+            {{ row.sn || '—' }} · {{ row.model || '—' }}
+          </span>
+        </template>
+        <template #cell-ip="{ row }">
+          <n-input v-model:value="row.ip" size="tiny" placeholder="管理IP" @blur="saveDevice(row)" />
+        </template>
+        <template #cell-user="{ row }">
+          <n-input v-model:value="row.user" size="tiny" placeholder="账号" @blur="saveDevice(row)" />
+        </template>
+        <template #cell-pwd="{ row }">
           <n-input
-            :value="pwdValue(d)"
-            :type="pwdShown[d.device_name] ? 'text' : 'password'"
+            :value="pwdValue(row)"
+            :type="pwdShown[row.device_name] ? 'text' : 'password'"
             size="tiny"
             placeholder="密码"
-            @update:value="(v) => { pwdDraft[d.device_name] = v }"
-            @blur="saveDevice(d)"
+            @update:value="(v) => { pwdDraft[row.device_name] = v }"
+            @blur="saveDevice(row)"
           >
             <template #suffix>
               <button
                 class="eye-btn"
                 type="button"
-                :title="pwdShown[d.device_name] ? '隐藏密码' : '查看密码'"
+                :title="pwdShown[row.device_name] ? '隐藏密码' : '查看密码'"
                 @mousedown.prevent
-                @click="togglePwd(d)"
+                @click="togglePwd(row)"
               >
-                <Icon :name="pwdShown[d.device_name] ? 'eye-off' : 'eye'" :size="13" />
+                <Icon :name="pwdShown[row.device_name] ? 'eye-off' : 'eye'" :size="13" />
               </button>
             </template>
           </n-input>
+        </template>
+        <template #cell-result="{ row }">
           <span class="diff-cell">
-            <button v-if="d.result" class="link-btn" type="button" @click="openDiff(d)">{{ diffSummary(d) }}</button>
+            <button v-if="row.result" class="link-btn" type="button" @click="openDiff(row)">{{ diffSummary(row) }}</button>
             <span v-else class="faint small">—</span>
           </span>
+        </template>
+        <template #cell-ops="{ row }">
           <span class="ops">
-            <button class="link-btn" type="button" title="从下发配置提取 SSH 凭据" @click="extractCreds(d)">提取</button>
-            <button class="link-btn" type="button" @click="openDiff(d)">Diff</button>
+            <button class="link-btn" type="button" title="从下发配置提取 SSH 凭据" @click="extractCreds(row)">提取</button>
+            <button class="link-btn" type="button" @click="openDiff(row)">Diff</button>
           </span>
-        </div>
-      </div>
+        </template>
+      </DataGrid>
     </section>
 
     <section class="card run-bar">
@@ -453,45 +467,10 @@ onMounted(() => {
   color: var(--text-dim);
   margin-bottom: 5px;
 }
-.dev-table {
-  overflow-x: auto;
-}
-.dev-row {
-  display: grid;
-  grid-template-columns: 30px minmax(110px, 1fr) minmax(150px, 1.25fr) minmax(126px, 1fr) minmax(104px, 0.85fr) minmax(118px, 0.95fr) minmax(108px, 0.95fr) 84px;
-  gap: 8px;
-  align-items: center;
-  padding: 7px 4px;
-  border-bottom: 1px dashed var(--line-soft);
-  font-size: 12px;
-  min-width: 1060px;
-}
-.dev-row.head {
-  color: var(--text-faint);
-  font-size: 11px;
-  border-bottom: 1px solid var(--line);
-}
-.dev-row.checked {
-  background: var(--brand-soft);
-}
 .dev-name {
   display: flex;
   flex-direction: column;
   gap: 2px;
-}
-.ops {
-  display: flex;
-  gap: 8px;
-}
-.link-btn {
-  background: none;
-  border: none;
-  padding: 0;
-  color: var(--brand);
-  font-size: 12px;
-}
-.link-btn:hover {
-  text-decoration: underline;
 }
 .sep {
   width: 1px;

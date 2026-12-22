@@ -5,6 +5,7 @@ import Icon from '../components/Icon.vue'
 import MonacoBox from '../components/MonacoBox.vue'
 import { get, native, post, put } from '../api'
 import { useAppStore } from '../stores/app'
+import { downloadBlob } from '../utils/download'
 import { confirmUnsaved } from '../utils/leaveConfirm'
 
 const app = useAppStore()
@@ -79,8 +80,7 @@ async function load() {
 
 async function loadNics() {
   try {
-    const data = await get('/api/system/nic')
-    nics.value = data.nics || []
+    nics.value = await app.loadNics()
   } catch (e) { /* 网卡枚举失败不阻断 */ }
 }
 
@@ -142,12 +142,7 @@ function copyScript() {
 
 function downloadScript() {
   if (!content.value) return
-  const blob = new Blob([content.value], { type: 'text/x-python;charset=utf-8' })
-  const a = document.createElement('a')
-  a.href = URL.createObjectURL(blob)
-  a.download = fileName.value
-  a.click()
-  URL.revokeObjectURL(a.href)
+  downloadBlob(content.value, fileName.value, 'text/x-python;charset=utf-8')
   message.success(`已下载 ${fileName.value}`)
 }
 
@@ -377,15 +372,5 @@ onBeforeUnmount(() => {
 .editor-foot {
   flex: none;
   padding-top: 6px;
-}
-.link-btn {
-  background: none;
-  border: none;
-  padding: 0;
-  color: var(--brand);
-  font-size: 12px;
-}
-.link-btn:hover {
-  text-decoration: underline;
 }
 </style>

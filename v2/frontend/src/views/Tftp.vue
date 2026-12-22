@@ -6,6 +6,7 @@ import MonacoBox from '../components/MonacoBox.vue'
 import { get, post, put } from '../api'
 import { useAppStore } from '../stores/app'
 import { useEventsTick } from '../composables/useEventsTick'
+import { fmtBytes } from '../utils/format'
 import { buildSwitchTemplate } from '../utils/switchTemplate'
 import { confirmUnsaved } from '../utils/leaveConfirm'
 
@@ -129,12 +130,6 @@ async function openRoot() {
   }
 }
 
-function fmtBytes(n) {
-  if (!n) return '0 B'
-  if (n < 1024) return `${n} B`
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
-  return `${(n / 1024 / 1024).toFixed(2)} MB`
-}
 function progress(t) {
   if (!t.filesize) return 0
   return Math.min(100, Math.round((t.sent / t.filesize) * 100))
@@ -305,17 +300,9 @@ onBeforeUnmount(() => {
   gap: 12px;
   min-width: 0;
 }
-.form-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 8px;
-}
+/* 表单标签比全局默认窄一点，给模板表单留出横向空间 */
 .form-row label {
-  flex: none;
   width: 82px;
-  font-size: 12px;
-  color: var(--text-dim);
 }
 .form-inline {
   display: flex;

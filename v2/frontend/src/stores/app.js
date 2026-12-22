@@ -31,6 +31,8 @@ export const useAppStore = defineStore('app', {
     overview: null,
     info: null,
     services: { tftp: { running: false, port: 69 }, dhcp: { running: false } },
+    nics: [],
+    nicsAt: 0,
     tick: 0,
     lastError: '',
   }),
@@ -138,6 +140,14 @@ export const useAppStore = defineStore('app', {
       } catch (e) {
         /* 后端刚起时可能还没就绪，忽略 */
       }
+    },
+    // 网卡枚举结果在多个页面共用：默认 60s 内复用缓存，force=true 用于「刷新网卡」
+    async loadNics(force = false) {
+      if (!force && this.nics.length && Date.now() - this.nicsAt < 60000) return this.nics
+      const data = await get('/api/system/nic')
+      this.nics = data.nics || []
+      this.nicsAt = Date.now()
+      return this.nics
     },
     async startTftp(port) {
       const r = await post('/api/services/tftp/start', port ? { port } : {})

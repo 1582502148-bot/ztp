@@ -16,6 +16,23 @@ export function fmtDateTime(ts) {
 
 export const LEVEL_LABEL = { ok: '通过', warn: '注意', error: '异常', idle: '待处理' }
 
+// 字节 / 速率统一口径，避免各页各写一份 fmtBytes 后单位不一致
+export function fmtBytes(n, empty = '0 B') {
+  const v = Number(n) || 0
+  if (!v) return empty
+  if (v < 1024) return `${v} B`
+  if (v < 1024 * 1024) return `${(v / 1024).toFixed(1)} KB`
+  if (v < 1024 * 1024 * 1024) return `${(v / 1024 / 1024).toFixed(2)} MB`
+  return `${(v / 1024 / 1024 / 1024).toFixed(2)} GB`
+}
+
+export function fmtSpeed(bps, empty = '—') {
+  const v = Number(bps) || 0
+  if (!v) return empty
+  if (v > 1024 * 1024) return `${(v / 1024 / 1024).toFixed(2)} MB/s`
+  return `${Math.round(v / 1024)} KB/s`
+}
+
 export function topicLabel(topic = '') {
   if (topic.startsWith('tftp.')) return 'TFTP'
   if (topic.startsWith('dhcp.')) return 'DHCP'

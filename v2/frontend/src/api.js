@@ -8,7 +8,7 @@ export async function request(path, method = 'GET', body) {
     body: body === undefined ? undefined : JSON.stringify(body),
   })
   const text = await res.text()
-  let data = null
+  let data
   try {
     data = text ? JSON.parse(text) : null
   } catch (e) {
