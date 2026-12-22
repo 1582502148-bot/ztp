@@ -1,10 +1,11 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { NButton, NDrawer, NDrawerContent, NInput, NSelect, useDialog, useMessage } from 'naive-ui'
 import Icon from '../components/Icon.vue'
 import { get, native, post, put } from '../api'
 import { useAppStore } from '../stores/app'
 import { renderCommand, validateModel } from '../utils/modelValidate'
+import { confirmUnsaved } from '../utils/leaveConfirm'
 
 const EMPTY = {
   series: '', default_version: '', default_patch: '',
@@ -36,6 +37,7 @@ const isNew = ref(false)
 const draft = reactive({ ...EMPTY })
 const importInput = ref(null)
 const draftSnapshot = ref('')
+let removeLeaveGuard = null
 const draftState = computed(() => validateModel(editingName.value, draft))
 const draftDirty = computed(() =>
   draftSnapshot.value !== '' &&
@@ -186,12 +188,32 @@ async function save() {
     if (res.ok) {
       dirty.value = false
       await app.refreshOverview()
+      return true
     }
+    return false
   } catch (e) {
     message.error(e.message)
+    return false
   } finally {
     saving.value = false
   }
+}
+
+// 型号表的改动能直接保存；抽屉里未「应用到列表」的草稿无法自动落盘，只给两个选项
+function confirmLeave() {
+  const tableDirty = dirty.value
+  const draftLeft = drawerOpen.value && draftDirty.value
+  if (!tableDirty && !draftLeft) return Promise.resolve(true)
+  return confirmUnsaved({
+    dialog,
+    title: '型号库有未保存的修改',
+    content: draftLeft && tableDirty
+      ? '型号表有未保存的改动，抽屉里还有未应用到列表的编辑，直接离开都会丢失。'
+      : draftLeft
+        ? '抽屉里的修改还没「应用到列表」，直接离开会丢失。'
+        : '直接离开会丢掉刚才对型号库的修改。要保存后再离开吗？',
+    save: tableDirty ? () => save() : undefined,
+  })
 }
 
 async function importModels() {
@@ -277,7 +299,14 @@ async function saveTemplate() {
   message[res.ok ? 'success' : 'error'](res.message || '模板生成失败')
 }
 
-onMounted(load)
+onMounted(() => {
+  load()
+  removeLeaveGuard = app.addLeaveGuard(confirmLeave)
+})
+onBeforeUnmount(() => {
+  if (removeLeaveGuard) removeLeaveGuard()
+  removeLeaveGuard = null
+})
 </script>
 
 <template>

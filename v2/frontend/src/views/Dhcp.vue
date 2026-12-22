@@ -1,16 +1,18 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { NAlert, NButton, NCheckbox, NInput, NInputNumber, NSelect, NTag, useMessage } from 'naive-ui'
+import { NAlert, NButton, NCheckbox, NInput, NInputNumber, NSelect, NTag, useDialog, useMessage } from 'naive-ui'
 import Icon from '../components/Icon.vue'
 import { get, post, put } from '../api'
 import { useAppStore } from '../stores/app'
 import { useEventsStore } from '../stores/events'
 import { fmtTime } from '../utils/format'
 import { validateDhcpForm } from '../utils/dhcpValidate'
+import { confirmUnsaved } from '../utils/leaveConfirm'
 
 const app = useAppStore()
 const events = useEventsStore()
 const message = useMessage()
+const dialog = useDialog()
 
 const form = reactive({
   server_ip: '', pool_start: '', pool_end: '', subnet: '255.255.255.0',
@@ -137,7 +139,7 @@ async function loadNics() {
 async function save() {
   if (errors.value.length) {
     message.error(errors.value[0])
-    return
+    return false
   }
   saving.value = true
   try {
@@ -152,9 +154,12 @@ async function save() {
       savedSnapshot.value = snapshot()
       dirty.value = false
       await app.refreshOverview()
+      return true
     }
+    return false
   } catch (e) {
     message.error(e.message)
+    return false
   } finally {
     saving.value = false
   }
@@ -208,7 +213,18 @@ async function clearSessions() {
   }
 }
 
+function confirmLeave() {
+  if (!dirty.value) return Promise.resolve(true)
+  return confirmUnsaved({
+    dialog,
+    title: 'DHCP 配置有未保存的修改',
+    content: '直接离开会丢掉刚才改动的地址池 / option66 等参数。要保存后再离开吗？',
+    save: () => save(),
+  })
+}
+
 let tick = null
+let removeLeaveGuard = null
 let refreshTimer = null
 watch(
   () => events.events.length,
@@ -236,10 +252,13 @@ onMounted(() => {
   tick = setInterval(() => {
     now.value = Date.now()
   }, 1000)
+  removeLeaveGuard = app.addLeaveGuard(confirmLeave)
 })
 onBeforeUnmount(() => {
   if (tick) clearInterval(tick)
   if (refreshTimer) clearTimeout(refreshTimer)
+  if (removeLeaveGuard) removeLeaveGuard()
+  removeLeaveGuard = null
 })
 </script>
 
