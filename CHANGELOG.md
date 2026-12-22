@@ -5,6 +5,20 @@
 
 格式约定：`## [版本号] - 日期`，其下用 `### 分类` + `- 条目`。
 
+## [1.1.1] - 2026-12-22
+
+### 修复
+- 双击 exe 弹「桌面窗口启动失败（Failed to resolve Python.Runtime.Loader.Initialize from …Python.Runtime.dll）」：启动前自动删除随包原生 DLL 的「来自网络」标记（Zone.Identifier），等效 PowerShell 的 Unblock-File，不必再让用户手动解压/加白名单
+- 同上错误的另一成因：安装路径含中文时 clr_loader 0.2.x 的 netfx 垫片按 ANSI 代码页转路径，导致 `Assembly.LoadFrom` 找不到 Python.Runtime.dll；现在检测到非 ASCII 路径会把运行库复制到 `%ProgramData%\ZTP\rt` 再加载
+- 启动前新增 .NET Framework 4.7.2+ 预检（pythonnet 的 netfx 后端依赖），缺失时引导安装 4.8 或改用浏览器
+- 浏览器兜底文案改为如实说明：TFTP/DHCP、开局、预检与回采照常运行，但「设备导入/导出」等原生文件对话框不可用（设备导入可改用「粘贴 SN」）；真实原因与堆栈写入 exe 同目录 `logs/desktop_error.log`
+- 桌面窗口显式指定 EdgeChromium 后端，不再静默退回 IE(mshtml) 渲染器
+
+### 构建
+- `v2/build.spec` 显式收集 pythonnet / clr_loader / webview 的原生文件，`hookspath` 指向仓库 `hooks/`（此前 `hook-paramiko` 未生效）
+- 锁定 `pywebview==6.2` / `pythonnet==3.0.5` / `clr-loader>=0.2.10,<0.3`，避免打包时组件版本漂移
+- CI 打包后校验 `Python.Runtime.dll`、`ClrLoader.dll`、WebView2 互操作 DLL 与前端产物是否齐全，缺文件直接失败
+
 ## [1.1.0] - 2026-12-22
 
 ### 新增

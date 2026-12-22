@@ -4,8 +4,12 @@
 
 fastapi>=0.110,<1.0
 uvicorn[standard]>=0.29
-pywebview>=5.0
-pythonnet>=3.0
+# 窗口内核三件套：Windows 下 pywebview 用 EdgeChromium，底层是 pythonnet + clr_loader 的
+# netfx 后端。这三者版本必须彼此匹配，否则会出现「Failed to resolve
+# Python.Runtime.Loader.Initialize」这类只在打包版复现的启动失败，故锁定已验证组合。
+pywebview==6.2
+pythonnet==3.0.5
+clr-loader>=0.2.10,<0.3
 paramiko>=3.4
 psutil>=5.9
 
