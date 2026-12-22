@@ -1,15 +1,34 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { NButton, NInput, NSplit, NTag, useMessage } from 'naive-ui'
+import DataGrid from '../components/DataGrid.vue'
 import Icon from '../components/Icon.vue'
 import { get, native } from '../api'
 import { useAppStore } from '../stores/app'
 import { useEventsStore } from '../stores/events'
-import { fmtTime } from '../utils/format'
+import { useEventsTick } from '../composables/useEventsTick'
+import { STATUS_ORDER, STATUS_TYPE } from '../constants/status'
+import { fmtBytes, fmtTime } from '../utils/format'
+import { downloadBlob } from '../utils/download'
 
-const STATUS_TABS = ['全部', '待开局', '已拉取配置', '升级中', '已下发配置', '传输失败']
-const STATUS_TYPE = { 待开局: 'default', 已拉取配置: 'info', 升级中: 'warning', 已下发配置: 'success', 传输失败: 'error' }
+const STATUS_TABS = ['全部', ...STATUS_ORDER]
 const LOG_LEVELS = ['', 'INFO', 'WARN', 'ERROR']
+const DEVICE_COLUMNS = [
+  { key: 'device_name', label: '设备', width: 'minmax(0, 1fr)', class: 'ellipsis' },
+  { key: 'sn', label: 'SN', width: 'minmax(0, 1.4fr)', class: 'ellipsis' },
+  { key: 'model', label: '型号', width: 'minmax(0, 0.9fr)', class: 'ellipsis' },
+  { key: 'status', label: '状态', width: '86px' },
+  { key: 'config_file', label: '配置文件', width: 'minmax(0, 1.3fr)', class: 'ellipsis' },
+  { key: 'progress', label: '实时进度', width: 'minmax(0, 1fr)' },
+]
+const CONN_COLUMNS = [
+  { key: 'timestamp', label: '时间', width: '118px' },
+  { key: 'client', label: '客户端', width: 'minmax(0, 1fr)' },
+  { key: 'filename', label: '文件', width: 'minmax(0, 1.6fr)', class: 'ellipsis' },
+  { key: 'filesize', label: '大小', width: '76px' },
+  { key: 'status', label: '状态', width: 'minmax(0, 0.9fr)' },
+  { key: 'speed', label: '耗时/速率', width: 'minmax(0, 1fr)' },
+]
 
 const app = useAppStore()
 const events = useEventsStore()
@@ -18,9 +37,7 @@ const message = useMessage()
 const devices = ref([])
 const connections = ref([])
 const active = ref([])
-const summary = ref({})
 const statusFilter = ref('全部')
-const topTab = ref('devices')
 const levelFilter = ref('')
 const keyword = ref('')
 const paused = ref(false)
@@ -70,7 +87,6 @@ async function loadAll() {
     devices.value = data.devices || []
     connections.value = data.connections || []
     active.value = data.active || []
-    summary.value = data.summary || {}
   } catch (e) {
     message.error(`读取监控数据失败：${e.message}`)
   } finally {
@@ -99,12 +115,7 @@ function exportLogs() {
     message.warning('当前没有可导出的日志')
     return
   }
-  const blob = new Blob([text], { type: 'text/plain;charset=utf-8' })
-  const a = document.createElement('a')
-  a.href = URL.createObjectURL(blob)
-  a.download = `ztp_monitor_${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.log`
-  a.click()
-  URL.revokeObjectURL(a.href)
+  downloadBlob(text, `ztp_monitor_${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.log`, 'text/plain;charset=utf-8')
   message.success(`已导出 ${logs.value.length} 行日志`)
 }
 
@@ -119,24 +130,9 @@ function popout() {
   }
 }
 
-function fmtBytes(n) {
-  if (!n) return '0 B'
-  if (n < 1024) return `${n} B`
-  if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`
-  return `${(n / 1048576).toFixed(2)} MB`
-}
-
-let refreshTimer = null
-watch(
-  () => events.events.length,
-  (n, o) => {
-    if (n === o || refreshTimer) return
-    refreshTimer = setTimeout(() => {
-      refreshTimer = null
-      loadAll()
-    }, 900)
-  },
-)
+// 下发状态只跟 tftp/dhcp 走；日志桶单独订阅，仅用于展示，不触发接口刷新
+useEventsTick(['tftp', 'dhcp'], loadAll, { wait: 500 })
+useEventsTick('log')
 watch(() => app.tick, loadAll)
 watch(logs, async () => {
   if (paused.value) return
@@ -145,9 +141,6 @@ watch(logs, async () => {
 })
 
 onMounted(loadAll)
-onBeforeUnmount(() => {
-  if (refreshTimer) clearTimeout(refreshTimer)
-})
 </script>
 
 <template>
@@ -193,50 +186,71 @@ onBeforeUnmount(() => {
           </div>
 
           <div v-if="deviceTab === 'devices'" class="table-wrap">
-            <div v-if="!filteredDevices.length" class="pf-empty">
-              {{ devices.length ? '该状态下没有设备' : '设备表为空——先到「设备」页添加设备' }}
-            </div>
-            <template v-else>
-              <div class="dev-row head">
-                <span>设备</span><span>SN</span><span>型号</span><span>状态</span><span>配置文件</span><span>实时进度</span>
-              </div>
-              <div v-for="d in filteredDevices" :key="d.key" class="dev-row">
-                <span class="ellipsis" :title="d.device_name">{{ d.device_name }}</span>
-                <span class="mono ellipsis" :title="d.sn">{{ d.sn || '—' }}</span>
-                <span class="ellipsis muted">{{ d.model || '—' }}</span>
-                <span><n-tag size="tiny" :type="STATUS_TYPE[d.status] || 'default'">{{ d.status }}</n-tag></span>
-                <span class="mono ellipsis" :class="{ 'missing-text': d.config_missing }" :title="d.config_file">
-                  {{ d.config_file || '未指定' }}
+            <DataGrid
+              :columns="DEVICE_COLUMNS"
+              :rows="filteredDevices"
+              row-key="key"
+              fill
+              :empty="devices.length ? '该状态下没有设备' : '设备表为空——先到「设备」页添加设备'"
+            >
+              <template #cell-device_name="{ row }">
+                <span class="ellipsis" :title="row.device_name">{{ row.device_name }}</span>
+              </template>
+              <template #cell-sn="{ row }">
+                <span class="mono ellipsis" :title="row.sn">{{ row.sn || '—' }}</span>
+              </template>
+              <template #cell-model="{ row }">
+                <span class="ellipsis muted">{{ row.model || '—' }}</span>
+              </template>
+              <template #cell-status="{ row }">
+                <n-tag size="tiny" :type="STATUS_TYPE[row.status] || 'default'">{{ row.status }}</n-tag>
+              </template>
+              <template #cell-config_file="{ row }">
+                <span class="mono ellipsis" :class="{ 'missing-text': row.config_missing }" :title="row.config_file">
+                  {{ row.config_file || '未指定' }}
                 </span>
+              </template>
+              <template #cell-progress="{ row }">
                 <span class="prog-cell">
-                  <template v-if="deviceProgress(d)">
-                    <span class="mini-bar"><i :style="{ width: deviceProgress(d).pct + '%' }" /></span>
-                    <span class="mono small">{{ deviceProgress(d).pct }}%</span>
+                  <template v-if="deviceProgress(row)">
+                    <span class="mini-bar"><i :style="{ width: deviceProgress(row).pct + '%' }" /></span>
+                    <span class="mono small">{{ deviceProgress(row).pct }}%</span>
                   </template>
                   <span v-else class="faint small">—</span>
                 </span>
-              </div>
-            </template>
+              </template>
+            </DataGrid>
           </div>
 
           <div v-else class="table-wrap">
-            <div v-if="!connections.length" class="pf-empty">暂无连接记录</div>
-            <template v-else>
-              <div class="conn-row head">
-                <span>时间</span><span>客户端</span><span>文件</span><span>大小</span><span>状态</span><span>耗时/速率</span>
-              </div>
-              <div v-for="(c, i) in connections" :key="i" class="conn-row">
-                <span class="mono faint">{{ c.timestamp ? c.timestamp.slice(5) : '—' }}</span>
-                <span class="mono">{{ c.client || '—' }}</span>
-                <span class="mono ellipsis" :title="c.filename">{{ c.filename }}</span>
-                <span class="mono">{{ fmtBytes(c.filesize) }}</span>
-                <span :class="{ 'missing-text': c.status !== '完成' }">{{ c.status }}</span>
+            <DataGrid
+              :columns="CONN_COLUMNS"
+              :rows="connections"
+              fill
+              empty="暂无连接记录"
+            >
+              <template #cell-timestamp="{ row }">
+                <span class="mono faint">{{ row.timestamp ? row.timestamp.slice(5) : '—' }}</span>
+              </template>
+              <template #cell-client="{ row }">
+                <span class="mono">{{ row.client || '—' }}</span>
+              </template>
+              <template #cell-filename="{ row }">
+                <span class="mono ellipsis" :title="row.filename">{{ row.filename }}</span>
+              </template>
+              <template #cell-filesize="{ row }">
+                <span class="mono">{{ fmtBytes(row.filesize) }}</span>
+              </template>
+              <template #cell-status="{ row }">
+                <span :class="{ 'missing-text': row.status !== '完成' }">{{ row.status }}</span>
+              </template>
+              <template #cell-speed="{ row }">
                 <span class="mono faint">
-                  {{ c.elapsed_sec != null ? c.elapsed_sec + 's' : '—' }}
-                  {{ c.speed_bps ? '· ' + Math.round(c.speed_bps / 1024) + ' KB/s' : '' }}
+                  {{ row.elapsed_sec != null ? row.elapsed_sec + 's' : '—' }}
+                  {{ row.speed_bps ? '· ' + Math.round(row.speed_bps / 1024) + ' KB/s' : '' }}
                 </span>
-              </div>
-            </template>
+              </template>
+            </DataGrid>
           </div>
         </section>
       </template>
@@ -334,35 +348,6 @@ onBeforeUnmount(() => {
 .table-wrap {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
-}
-.dev-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 0.9fr) 86px minmax(0, 1.3fr) minmax(0, 1fr);
-  gap: 10px;
-  align-items: center;
-  padding: 6px 0;
-  border-bottom: 1px dashed var(--line-soft);
-  font-size: 12px;
-}
-.dev-row.head,
-.conn-row.head {
-  color: var(--text-faint);
-  font-size: 11px;
-  border-bottom: 1px solid var(--line);
-  position: sticky;
-  top: 0;
-  background: var(--elev);
-  z-index: 1;
-}
-.conn-row {
-  display: grid;
-  grid-template-columns: 118px minmax(0, 1fr) minmax(0, 1.6fr) 76px minmax(0, 0.9fr) minmax(0, 1fr);
-  gap: 10px;
-  align-items: center;
-  padding: 6px 0;
-  border-bottom: 1px dashed var(--line-soft);
-  font-size: 12px;
 }
 .missing-text {
   color: var(--err);

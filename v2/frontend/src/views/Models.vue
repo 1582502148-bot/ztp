@@ -1,10 +1,12 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { NButton, NDrawer, NDrawerContent, NInput, NSelect, useDialog, useMessage } from 'naive-ui'
-import Icon from '../components/Icon.vue'
+import DataGrid from '../components/DataGrid.vue'
 import { get, native, post, put } from '../api'
 import { useAppStore } from '../stores/app'
 import { renderCommand, validateModel } from '../utils/modelValidate'
+import { downloadBlob } from '../utils/download'
+import { confirmUnsaved } from '../utils/leaveConfirm'
 
 const EMPTY = {
   series: '', default_version: '', default_patch: '',
@@ -36,6 +38,7 @@ const isNew = ref(false)
 const draft = reactive({ ...EMPTY })
 const importInput = ref(null)
 const draftSnapshot = ref('')
+let removeLeaveGuard = null
 const draftState = computed(() => validateModel(editingName.value, draft))
 const draftDirty = computed(() =>
   draftSnapshot.value !== '' &&
@@ -58,7 +61,15 @@ const filtered = computed(() => {
     return [n, m.series, m.default_version, m.default_patch].some((v) => String(v || '').toLowerCase().includes(kw))
   })
 })
-const allChecked = computed(() => filtered.value.length > 0 && filtered.value.every((n) => selected.value.has(n)))
+const columns = [
+  { key: 'name', label: '型号名称', width: 'minmax(0, 1.2fr)' },
+  { key: 'series', label: '系列', width: 'minmax(0, 0.8fr)' },
+  { key: 'default_version', label: '默认版本', width: 'minmax(0, 1.5fr)' },
+  { key: 'default_patch', label: '默认补丁', width: 'minmax(0, 1.5fr)' },
+  { key: 'ops', label: '操作', width: '96px' },
+]
+// DataGrid 的行是对象，这里把型号表的名字数组包一层，key 用 name
+const gridRows = computed(() => filtered.value.map((name) => ({ ...models.value[name], name })))
 
 async function load() {
   loading.value = true
@@ -72,19 +83,6 @@ async function load() {
   } finally {
     loading.value = false
   }
-}
-
-function toggleAll() {
-  const next = new Set(selected.value)
-  if (allChecked.value) filtered.value.forEach((n) => next.delete(n))
-  else filtered.value.forEach((n) => next.add(n))
-  selected.value = next
-}
-function toggleOne(name) {
-  const next = new Set(selected.value)
-  if (next.has(name)) next.delete(name)
-  else next.add(name)
-  selected.value = next
 }
 
 function takeDraftSnapshot() {
@@ -186,12 +184,32 @@ async function save() {
     if (res.ok) {
       dirty.value = false
       await app.refreshOverview()
+      return true
     }
+    return false
   } catch (e) {
     message.error(e.message)
+    return false
   } finally {
     saving.value = false
   }
+}
+
+// 型号表的改动能直接保存；抽屉里未「应用到列表」的草稿无法自动落盘，只给两个选项
+function confirmLeave() {
+  const tableDirty = dirty.value
+  const draftLeft = drawerOpen.value && draftDirty.value
+  if (!tableDirty && !draftLeft) return Promise.resolve(true)
+  return confirmUnsaved({
+    dialog,
+    title: '型号库有未保存的修改',
+    content: draftLeft && tableDirty
+      ? '型号表有未保存的改动，抽屉里还有未应用到列表的编辑，直接离开都会丢失。'
+      : draftLeft
+        ? '抽屉里的修改还没「应用到列表」，直接离开会丢失。'
+        : '直接离开会丢掉刚才对型号库的修改。要保存后再离开吗？',
+    save: tableDirty ? () => save() : undefined,
+  })
 }
 
 async function importModels() {
@@ -246,12 +264,11 @@ async function exportModels() {
     const res = await post('/api/models/export', { path })
     message[res.ok ? 'success' : 'error'](res.message)
   } else {
-    const blob = new Blob([JSON.stringify(models.value, null, 2)], { type: 'application/json' })
-    const a = document.createElement('a')
-    a.href = URL.createObjectURL(blob)
-    a.download = `models_${new Date().toISOString().slice(0, 10)}.json`
-    a.click()
-    URL.revokeObjectURL(a.href)
+    downloadBlob(
+      JSON.stringify(models.value, null, 2),
+      `models_${new Date().toISOString().slice(0, 10)}.json`,
+      'application/json',
+    )
     message.success('已导出 JSON（浏览器模式）')
   }
 }
@@ -265,19 +282,21 @@ async function saveTemplate() {
   }
   const res = await post('/api/models/template', path ? { path } : {})
   if (res.content) {
-    const blob = new Blob([res.content], { type: 'text/csv;charset=utf-8' })
-    const a = document.createElement('a')
-    a.href = URL.createObjectURL(blob)
-    a.download = res.filename || '型号导入模板.csv'
-    a.click()
-    URL.revokeObjectURL(a.href)
+    downloadBlob(res.content, res.filename || '型号导入模板.csv', 'text/csv;charset=utf-8')
     message.success('已下载型号导入模板')
     return
   }
   message[res.ok ? 'success' : 'error'](res.message || '模板生成失败')
 }
 
-onMounted(load)
+onMounted(() => {
+  load()
+  removeLeaveGuard = app.addLeaveGuard(confirmLeave)
+})
+onBeforeUnmount(() => {
+  if (removeLeaveGuard) removeLeaveGuard()
+  removeLeaveGuard = null
+})
 </script>
 
 <template>
@@ -302,32 +321,35 @@ onMounted(load)
         </n-button>
       </div>
 
-      <div class="model-table">
-        <div class="model-row head">
-          <span class="chk"><input type="checkbox" :checked="allChecked" @change="toggleAll" /></span>
-          <span>型号名称</span><span>系列</span><span>默认版本</span><span>默认补丁</span><span>操作</span>
-        </div>
-        <div v-if="!filtered.length" class="pf-empty">
-          {{ keyword || seriesFilter ? '没有匹配的型号' : '型号库为空——点击「添加型号」或「导入」' }}
-        </div>
-        <div
-          v-for="n in filtered"
-          :key="n"
-          class="model-row"
-          :class="{ checked: selected.has(n) }"
-          @dblclick="openEdit(n)"
-        >
-          <span class="chk" @click.stop><input type="checkbox" :checked="selected.has(n)" @change="toggleOne(n)" /></span>
-          <span class="model-name ellipsis" :title="n" @click="openEdit(n)">{{ n }}</span>
-          <span class="muted ellipsis">{{ models[n].series || '—' }}</span>
-          <span class="mono ellipsis" :title="models[n].default_version">{{ models[n].default_version || '—' }}</span>
-          <span class="mono ellipsis" :title="models[n].default_patch">{{ models[n].default_patch || '—' }}</span>
+      <DataGrid
+        :columns="columns"
+        :rows="gridRows"
+        row-key="name"
+        selectable
+        :selected="selected"
+        :empty="keyword || seriesFilter ? '没有匹配的型号' : '型号库为空——点击「添加型号」或「导入」'"
+        @update:selected="selected = $event"
+        @row-dblclick="(row) => openEdit(row.name)"
+      >
+        <template #cell-name="{ row }">
+          <span class="model-name ellipsis" :title="row.name" @click.stop="openEdit(row.name)">{{ row.name }}</span>
+        </template>
+        <template #cell-series="{ row }">
+          <span class="muted ellipsis">{{ row.series || '—' }}</span>
+        </template>
+        <template #cell-default_version="{ row }">
+          <span class="mono ellipsis" :title="row.default_version">{{ row.default_version || '—' }}</span>
+        </template>
+        <template #cell-default_patch="{ row }">
+          <span class="mono ellipsis" :title="row.default_patch">{{ row.default_patch || '—' }}</span>
+        </template>
+        <template #cell-ops="{ row }">
           <span class="ops">
-            <button class="link-btn" type="button" @click="openEdit(n)">编辑</button>
-            <button class="link-btn danger" type="button" @click="removeNames([n])">删除</button>
+            <button class="link-btn" type="button" @click.stop="openEdit(row.name)">编辑</button>
+            <button class="link-btn danger" type="button" @click.stop="removeNames([row.name])">删除</button>
           </span>
-        </div>
-      </div>
+        </template>
+      </DataGrid>
       <div class="faint small" style="margin-top: 10px">
         共 {{ names.length }} 个型号 · 点击型号名或双击行打开编辑抽屉 · 修改后记得点「保存配置」落盘
       </div>
@@ -414,61 +436,10 @@ onMounted(load)
 </template>
 
 <style scoped>
-.model-table {
-  border: 1px solid var(--line-soft);
-  border-radius: 10px;
-  overflow: hidden;
-}
-.model-row {
-  display: grid;
-  grid-template-columns: 36px minmax(0, 1.2fr) minmax(0, 0.8fr) minmax(0, 1.5fr) minmax(0, 1.5fr) 96px;
-  gap: 10px;
-  align-items: center;
-  padding: 8px 12px;
-  border-bottom: 1px dashed var(--line-soft);
-  font-size: 12px;
-  cursor: default;
-}
-.model-row:last-child {
-  border-bottom: none;
-}
-.model-row.head {
-  background: var(--elev-2);
-  color: var(--text-faint);
-  font-size: 11px;
-  border-bottom: 1px solid var(--line);
-}
-.model-row:not(.head):hover {
-  background: var(--hover);
-}
-.model-row.checked {
-  background: var(--brand-soft);
-}
-.chk {
-  display: flex;
-  align-items: center;
-}
 .model-name {
   color: var(--brand);
   cursor: pointer;
   font-weight: 500;
-}
-.ops {
-  display: flex;
-  gap: 10px;
-}
-.link-btn {
-  background: none;
-  border: none;
-  padding: 0;
-  color: var(--brand);
-  font-size: 12px;
-}
-.link-btn:hover {
-  text-decoration: underline;
-}
-.link-btn.danger {
-  color: var(--err);
 }
 .drawer-form {
   display: flex;
@@ -525,23 +496,6 @@ onMounted(load)
   font-size: 10px;
 }
 .msg-list {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
   margin-top: 10px;
-}
-.msg {
-  font-size: 11.5px;
-  line-height: 1.5;
-  padding: 5px 9px;
-  border-radius: 7px;
-}
-.msg.err {
-  color: var(--err);
-  background: rgba(255, 107, 107, 0.1);
-}
-.msg.warn {
-  color: var(--warn);
-  background: rgba(245, 181, 68, 0.1);
 }
 </style>

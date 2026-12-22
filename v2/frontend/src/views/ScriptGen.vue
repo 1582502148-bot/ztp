@@ -1,13 +1,16 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
-import { NSelect, NTag, useMessage } from 'naive-ui'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { NSelect, NTag, useDialog, useMessage } from 'naive-ui'
 import Icon from '../components/Icon.vue'
 import MonacoBox from '../components/MonacoBox.vue'
 import { get, native, post, put } from '../api'
 import { useAppStore } from '../stores/app'
+import { downloadBlob } from '../utils/download'
+import { confirmUnsaved } from '../utils/leaveConfirm'
 
 const app = useAppStore()
 const message = useMessage()
+const dialog = useDialog()
 
 const tab = ref('unified')
 const serverIp = ref('')
@@ -26,6 +29,11 @@ const selectedDevice = ref('')
 const generating = ref(false)
 const saving = ref(false)
 const currentFile = ref('')
+// 磁盘上的版本：content 与它不一致即视为有未保存修改
+const savedContent = ref('')
+let removeLeaveGuard = null
+
+const editorDirty = computed(() => content.value !== savedContent.value)
 
 const deviceOptions = computed(() =>
   Object.keys(devices.value).sort().map((n) => ({ label: `${n}（${devices.value[n].sn || '无SN'}）`, value: n })),
@@ -64,6 +72,7 @@ async function load() {
       content.value = data.content
       currentFile.value = data.script_path || ''
     }
+    savedContent.value = content.value
   } catch (e) {
     message.error(`读取脚本页数据失败：${e.message}`)
   }
@@ -71,8 +80,7 @@ async function load() {
 
 async function loadNics() {
   try {
-    const data = await get('/api/system/nic')
-    nics.value = data.nics || []
+    nics.value = await app.loadNics()
   } catch (e) { /* 网卡枚举失败不阻断 */ }
 }
 
@@ -108,6 +116,7 @@ async function generate() {
       await load()
       content.value = res.content || ''
       currentFile.value = res.path || ''
+      savedContent.value = content.value
       scriptMtime.value = Date.now() / 1000
       await app.refreshOverview()
     }
@@ -133,19 +142,16 @@ function copyScript() {
 
 function downloadScript() {
   if (!content.value) return
-  const blob = new Blob([content.value], { type: 'text/x-python;charset=utf-8' })
-  const a = document.createElement('a')
-  a.href = URL.createObjectURL(blob)
-  a.download = fileName.value
-  a.click()
-  URL.revokeObjectURL(a.href)
+  downloadBlob(content.value, fileName.value, 'text/x-python;charset=utf-8')
   message.success(`已下载 ${fileName.value}`)
 }
 
 // 编辑器里 Ctrl+S 或点「保存到磁盘」都走这里：写回 scripts/ 下的同名 .py
 async function saveToDisk(value) {
   const text = typeof value === 'string' ? value : content.value
-  if (!text) return
+  if (!text) return false
+  // 记住这次真正写盘的文件：load() 只会读回统一脚本，不能把编辑目标切走
+  const savedPath = currentFile.value
   saving.value = true
   try {
     const res = await post('/api/script/save', { file: fileName.value, content: text })
@@ -155,17 +161,37 @@ async function saveToDisk(value) {
       scriptMtime.value = Date.now() / 1000
       await load()
       content.value = text
+      currentFile.value = savedPath
+      savedContent.value = text
+      return true
     }
+    return false
   } catch (e) {
     message.error(e.message)
+    return false
   } finally {
     saving.value = false
   }
 }
 
+function confirmLeave() {
+  if (!editorDirty.value) return Promise.resolve(true)
+  return confirmUnsaved({
+    dialog,
+    title: '脚本编辑器有未保存的修改',
+    content: `「${fileName.value}」的修改还没写回磁盘，直接离开会丢失。`,
+    save: () => saveToDisk(),
+  })
+}
+
 onMounted(() => {
   load()
   loadNics()
+  removeLeaveGuard = app.addLeaveGuard(confirmLeave)
+})
+onBeforeUnmount(() => {
+  if (removeLeaveGuard) removeLeaveGuard()
+  removeLeaveGuard = null
 })
 </script>
 
@@ -346,15 +372,5 @@ onMounted(() => {
 .editor-foot {
   flex: none;
   padding-top: 6px;
-}
-.link-btn {
-  background: none;
-  border: none;
-  padding: 0;
-  color: var(--brand);
-  font-size: 12px;
-}
-.link-btn:hover {
-  text-decoration: underline;
 }
 </style>

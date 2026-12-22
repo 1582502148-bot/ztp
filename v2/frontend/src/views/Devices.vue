@@ -1,16 +1,29 @@
 <script setup>
-import { computed, h, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { NButton, NDropdown, NInput, NModal, NSelect, useDialog, useMessage } from 'naive-ui'
-import { get, native, post, put } from '../api'
+import DataGrid from '../components/DataGrid.vue'
 import MonacoBox from '../components/MonacoBox.vue'
+import { get, native, post, put } from '../api'
 import { useAppStore } from '../stores/app'
+import { useDirty } from '../composables/useDirty'
+import { STATUS_CLASS, STATUS_ORDER } from '../constants/status'
+import { downloadBlob } from '../utils/download'
+import { confirmUnsaved } from '../utils/leaveConfirm'
 
-const STATUS_TYPE = { 待开局: 'default', 已拉取配置: 'info', 升级中: 'warning', 已下发配置: 'success', 传输失败: 'error' }
-// 状态用纯文字着色（与型号页一致，不用胶囊标签）
-const STATUS_CLASS = { 待开局: 'idle', 已拉取配置: 'info', 升级中: 'warn', 已下发配置: 'ok', 传输失败: 'err' }
 const IMPORT_OPTIONS = [
   { label: '粘贴 SN 批量添加', key: 'paste' },
   { label: '从文件导入（xlsx/csv/json）', key: 'file' },
+]
+
+const DEVICE_COLUMNS = [
+  { key: 'device_name', label: '设备名称', width: 'minmax(110px, 1.1fr)' },
+  { key: 'sn', label: 'SN 序列号', width: 'minmax(155px, 1.45fr)' },
+  { key: 'model', label: '设备型号', width: 'minmax(90px, 0.9fr)' },
+  { key: 'config_file', label: '配置文件', width: 'minmax(165px, 1.5fr)' },
+  { key: 'version_file', label: '版本文件', width: 'minmax(140px, 1.3fr)' },
+  { key: 'patch_file', label: '补丁文件', width: 'minmax(90px, 0.8fr)' },
+  { key: 'status', label: '状态', width: '78px' },
+  { key: 'ops', label: '操作', width: '90px' },
 ]
 
 const app = useAppStore()
@@ -24,10 +37,8 @@ const configDir = ref('')
 const keyword = ref('')
 const statusFilter = ref('')
 const selected = ref(new Set())
-const dirty = ref(false)
 const saving = ref(false)
 const loading = ref(true)
-const savedSnapshot = ref('')
 const pasteOpen = ref(false)
 const pasteText = ref('')
 const pasteModel = ref('')
@@ -48,11 +59,12 @@ const scanModel = ref('')
 
 let keySeq = 0
 const nextKey = () => `k${++keySeq}`
+let removeLeaveGuard = null
 
 const modelOptions = computed(() => models.value.map((m) => ({ label: m, value: m })))
 const statusOptions = computed(() => [
   { label: '全部状态', value: '' },
-  ...Object.keys(STATUS_TYPE).map((s) => ({ label: s, value: s })),
+  ...STATUS_ORDER.map((s) => ({ label: s, value: s })),
 ])
 const filtered = computed(() => {
   const kw = keyword.value.toLowerCase()
@@ -62,13 +74,15 @@ const filtered = computed(() => {
     return [r.device_name, r.sn, r.model, r.config_file].some((v) => String(v || '').toLowerCase().includes(kw))
   })
 })
-const allChecked = computed(() => filtered.value.length > 0 && filtered.value.every((r) => selected.value.has(r._key)))
 const dupNames = computed(() => {
   const seen = new Set()
   const dup = new Set()
   for (const r of rows.value) {
-    if (seen.has(r.device_name)) dup.add(r.device_name)
-    seen.add(r.device_name)
+    // 空名行（刚点「添加设备」还没填）不算重复，否则连点两次就保存不了
+    const name = String(r.device_name || '').trim()
+    if (!name) continue
+    if (seen.has(name)) dup.add(name)
+    seen.add(name)
   }
   return dup
 })
@@ -77,9 +91,7 @@ const snapshot = () => JSON.stringify(rows.value.map((r) => ({
   device_name: r.device_name, sn: r.sn, model: r.model,
   config_file: r.config_file, version_file: r.version_file, patch_file: r.patch_file,
 })))
-function markDirty() {
-  dirty.value = savedSnapshot.value !== '' && snapshot() !== savedSnapshot.value
-}
+const { dirty, mark: markDirty, reset: resetDirty } = useDirty(snapshot)
 
 async function load() {
   loading.value = true
@@ -90,8 +102,7 @@ async function load() {
     missing.value = data.missing || { config: 0, version: 0 }
     configDir.value = data.config_dir || ''
     selected.value = new Set()
-    savedSnapshot.value = snapshot()
-    dirty.value = false
+    resetDirty()
     serverErrors.value = []
   } catch (e) {
     message.error(`读取设备表失败：${e.message}`)
@@ -126,19 +137,6 @@ function removeRows(list) {
   })
 }
 
-function toggleAll() {
-  const next = new Set(selected.value)
-  if (allChecked.value) filtered.value.forEach((r) => next.delete(r._key))
-  else filtered.value.forEach((r) => next.add(r._key))
-  selected.value = next
-}
-function toggleOne(key) {
-  const next = new Set(selected.value)
-  if (next.has(key)) next.delete(key)
-  else next.add(key)
-  selected.value = next
-}
-
 function onSnBlur(row) {
   // SN 归一化 + 未填配置时按 SN 自动匹配（与 v1 on_sn_changed 一致）
   row.sn = String(row.sn || '').toUpperCase().replace(/:/g, '').replace(/-/g, '')
@@ -146,8 +144,8 @@ function onSnBlur(row) {
 }
 
 async function save() {
-  if (dupNames.size) {
-    message.error(`设备名称重复：${[...dupNames].join('、')}`)
+  if (dupNames.value.size) {
+    message.error(`设备名称重复：${[...dupNames.value].join('、')}`)
     return false
   }
   const devices = {}
@@ -181,33 +179,11 @@ async function save() {
 // 切走页面时如果设备表有未保存改动，问一句再走（否则新加的设备会直接丢）
 function confirmLeave() {
   if (!dirty.value) return Promise.resolve(true)
-  return new Promise((resolve) => {
-    let settled = false
-    const finish = (ok) => {
-      if (settled) return
-      settled = true
-      dlg.destroy()
-      resolve(ok)
-    }
-    const dlg = dialog.warning({
-      title: '设备表有未保存的修改',
-      content: '直接离开会丢掉刚才添加或修改的设备。要保存后再离开吗？',
-      maskClosable: false,
-      closeOnEsc: false,
-      action: () => h('div', { class: 'leave-actions' }, [
-        h(NButton, { size: 'small', quaternary: true, onClick: () => finish(false) }, () => '取消'),
-        h(NButton, { size: 'small', secondary: true, onClick: () => finish(true) }, () => '不保存，直接离开'),
-        h(NButton, {
-          size: 'small',
-          type: 'primary',
-          loading: saving.value,
-          onClick: async () => {
-            if (await save()) finish(true)
-          },
-        }, () => '保存并离开'),
-      ]),
-      onClose: () => finish(false),
-    })
+  return confirmUnsaved({
+    dialog,
+    title: '设备表有未保存的修改',
+    content: '直接离开会丢掉刚才添加或修改的设备。要保存后再离开吗？',
+    save: () => save(),
   })
 }
 
@@ -221,12 +197,7 @@ async function saveTemplate() {
   }
   const res = await post('/api/devices/template', path ? { path } : {})
   if (res.content) {
-    const blob = new Blob([res.content], { type: 'text/csv;charset=utf-8' })
-    const a = document.createElement('a')
-    a.href = URL.createObjectURL(blob)
-    a.download = res.filename || '设备导入模板.csv'
-    a.click()
-    URL.revokeObjectURL(a.href)
+    downloadBlob(res.content, res.filename || '设备导入模板.csv', 'text/csv;charset=utf-8')
     message.success('已下载设备导入模板')
     return
   }
@@ -371,9 +342,12 @@ async function saveConfig(value) {
 
 onMounted(async () => {
   await load()
-  app.setLeaveGuard(confirmLeave)
+  removeLeaveGuard = app.addLeaveGuard(confirmLeave)
 })
-onBeforeUnmount(() => app.clearLeaveGuard())
+onBeforeUnmount(() => {
+  if (removeLeaveGuard) removeLeaveGuard()
+  removeLeaveGuard = null
+})
 </script>
 
 <template>
@@ -411,43 +385,66 @@ onBeforeUnmount(() => app.clearLeaveGuard())
         <div class="msg err">设备名称重复：{{ [...dupNames].join('、') }}</div>
       </div>
 
-      <div class="dev-table">
-        <div class="dev-row head">
-          <span class="chk"><input type="checkbox" :checked="allChecked" @change="toggleAll" /></span>
-          <span>设备名称</span><span>SN 序列号</span><span>设备型号</span>
-          <span>配置文件</span><span>版本文件</span><span>补丁文件</span><span>状态</span><span>操作</span>
-        </div>
-        <div v-if="!filtered.length" class="pf-empty">
-          {{ rows.length ? '没有匹配的设备' : '设备表为空——点击「添加设备」或「批量导入」' }}
-        </div>
-        <div v-for="r in filtered" :key="r._key" class="dev-row" :class="{ checked: selected.has(r._key) }">
-          <span class="chk"><input type="checkbox" :checked="selected.has(r._key)" @change="toggleOne(r._key)" /></span>
-          <n-input v-model:value="r.device_name" size="tiny" placeholder="设备名" @update:value="markDirty" />
-          <n-input v-model:value="r.sn" size="tiny" class="sn-input" placeholder="SN" :title="r.sn" @blur="onSnBlur(r)" @update:value="markDirty" />
+      <DataGrid
+        class="dev-grid"
+        :columns="DEVICE_COLUMNS"
+        :rows="filtered"
+        row-key="_key"
+        selectable
+        :selected="selected"
+        :empty="rows.length ? '没有匹配的设备' : '设备表为空——点击「添加设备」或「批量导入」'"
+        min-width="1180px"
+        @update:selected="selected = $event"
+      >
+        <template #cell-device_name="{ row }">
+          <n-input v-model:value="row.device_name" size="tiny" placeholder="设备名" @update:value="markDirty" />
+        </template>
+        <template #cell-sn="{ row }">
+          <n-input
+            v-model:value="row.sn"
+            size="tiny"
+            class="sn-input"
+            placeholder="SN"
+            :title="row.sn"
+            @blur="onSnBlur(row)"
+            @update:value="markDirty"
+          />
+        </template>
+        <template #cell-model="{ row }">
           <n-select
-            v-model:value="r.model"
+            v-model:value="row.model"
             :options="modelOptions"
             size="tiny"
             filterable
             placeholder="选型号"
             @update:value="markDirty"
           />
+        </template>
+        <template #cell-config_file="{ row }">
           <span class="cell-file">
-            <n-input v-model:value="r.config_file" size="tiny" placeholder="SN.cfg" @update:value="markDirty" />
-            <span v-if="r.config_missing" class="miss-text err">缺失配置</span>
+            <n-input v-model:value="row.config_file" size="tiny" placeholder="SN.cfg" @update:value="markDirty" />
+            <span v-if="row.config_missing" class="miss-text err">缺失配置</span>
           </span>
+        </template>
+        <template #cell-version_file="{ row }">
           <span class="cell-file">
-            <n-input v-model:value="r.version_file" size="tiny" placeholder="可留空" @update:value="markDirty" />
-            <span v-if="r.version_missing" class="miss-text warn">缺失版本</span>
+            <n-input v-model:value="row.version_file" size="tiny" placeholder="可留空" @update:value="markDirty" />
+            <span v-if="row.version_missing" class="miss-text warn">缺失版本</span>
           </span>
-          <n-input v-model:value="r.patch_file" size="tiny" placeholder="可留空" @update:value="markDirty" />
-          <span class="status-text" :class="STATUS_CLASS[r.status] || 'idle'">{{ r.status }}</span>
+        </template>
+        <template #cell-patch_file="{ row }">
+          <n-input v-model:value="row.patch_file" size="tiny" placeholder="可留空" @update:value="markDirty" />
+        </template>
+        <template #cell-status="{ row }">
+          <span class="status-text" :class="STATUS_CLASS[row.status] || 'idle'">{{ row.status }}</span>
+        </template>
+        <template #cell-ops="{ row }">
           <span class="ops-cell">
-            <button class="link-btn" type="button" title="在线编辑该设备的配置文件" @click="openConfig(r)">配置</button>
-            <button class="link-btn danger" type="button" @click="removeRows([r])">删除</button>
+            <button class="link-btn" type="button" title="在线编辑该设备的配置文件" @click="openConfig(row)">配置</button>
+            <button class="link-btn danger" type="button" @click="removeRows([row])">删除</button>
           </span>
-        </div>
-      </div>
+        </template>
+      </DataGrid>
       <div class="faint small" style="margin-top: 10px">
         共 {{ rows.length }} 台 · 型号严格关联型号库 · SN 失焦自动归一化 · 红色「缺失配置」表示磁盘上找不到对应 .cfg/.txt
       </div>
@@ -529,42 +526,13 @@ onBeforeUnmount(() => app.clearLeaveGuard())
 </template>
 
 <style scoped>
-.dev-table {
-  border: 1px solid var(--line-soft);
-  border-radius: 10px;
-  overflow-x: auto;
-}
-/* 列宽/行高与「型号」页表格保持同一套度量，两个资产页看起来才是一致的 */
-.dev-row {
-  display: grid;
-  grid-template-columns: 36px minmax(110px, 1.1fr) minmax(155px, 1.45fr) minmax(90px, 0.9fr) minmax(165px, 1.5fr) minmax(140px, 1.3fr) minmax(90px, 0.8fr) 78px 90px;
-  gap: 10px;
-  align-items: center;
-  padding: 8px 12px;
-  border-bottom: 1px dashed var(--line-soft);
-  font-size: 12px;
-  min-width: 1180px;
-}
 /* 列多、SN 又长：编辑框字号调小，SN 列右对齐让尾部（后 6 位）默认可见 */
-.dev-row :deep(.n-input__input-el) {
+.dev-grid :deep(.n-input__input-el) {
   font-size: 11px;
   font-family: var(--mono);
 }
 .sn-input :deep(.n-input__input-el) {
   text-align: right;
-}
-.dev-row.head {
-  background: var(--elev-2);
-  color: var(--text-faint);
-  font-size: 11px;
-  border-bottom: 1px solid var(--line);
-}
-.dev-row.checked {
-  background: var(--brand-soft);
-}
-.chk {
-  display: flex;
-  align-items: center;
 }
 .cell-file {
   position: relative;
@@ -575,11 +543,6 @@ onBeforeUnmount(() => app.clearLeaveGuard())
 .ops-cell {
   display: flex;
   gap: 10px;
-}
-.leave-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
 }
 /* 状态与缺失提示都用纯文字着色（型号页不用胶囊标签） */
 .status-text {
@@ -639,34 +602,5 @@ onBeforeUnmount(() => app.clearLeaveGuard())
 }
 .cfg-editor {
   height: 66vh;
-}
-.link-btn {
-  background: none;
-  border: none;
-  padding: 0;
-  color: var(--brand);
-  font-size: 12px;
-}
-.link-btn:hover {
-  text-decoration: underline;
-}
-.link-btn.danger {
-  color: var(--err);
-}
-.msg-list {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin-bottom: 10px;
-}
-.msg {
-  font-size: 11.5px;
-  line-height: 1.5;
-  padding: 5px 9px;
-  border-radius: 7px;
-}
-.msg.err {
-  color: var(--err);
-  background: rgba(255, 107, 107, 0.1);
 }
 </style>

@@ -1,10 +1,11 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { NButton, NInput, NSelect, NTag, useMessage } from 'naive-ui'
+import DataGrid from '../components/DataGrid.vue'
 import { get, native } from '../api'
-import { useEventsStore } from '../stores/events'
+import { fmtBytes, fmtSpeed } from '../utils/format'
+import { downloadBlob } from '../utils/download'
 
-const events = useEventsStore()
 const message = useMessage()
 
 const rows = ref([])
@@ -13,6 +14,19 @@ const keyword = ref('')
 const statusFilter = ref('')
 const typeFilter = ref('')
 const loading = ref(true)
+
+const columns = [
+  { key: 'timestamp', label: '时间', width: '110px' },
+  { key: 'ip', label: '客户端IP', width: 'minmax(90px, 1fr)' },
+  { key: 'sn', label: '设备SN', width: 'minmax(110px, 1.1fr)', class: 'ellipsis' },
+  { key: 'device_name', label: '设备名称', width: 'minmax(80px, 0.9fr)', class: 'ellipsis' },
+  { key: 'filename', label: '文件名', width: 'minmax(140px, 1.6fr)', class: 'ellipsis' },
+  { key: 'type', label: '类型', width: '52px' },
+  { key: 'filesize', label: '大小', width: '76px' },
+  { key: 'status', label: '状态', width: 'minmax(70px, 0.8fr)' },
+  { key: 'elapsed_sec', label: '耗时', width: '60px' },
+  { key: 'speed_bps', label: '速度', width: '84px' },
+]
 
 const statusOptions = [
   { label: '全部状态', value: '' },
@@ -60,28 +74,16 @@ function openLog() {
   else message.info(`日志路径：${logPath.value}`)
 }
 
-function fmtBytes(n) {
-  if (!n) return '—'
-  if (n < 1024) return `${n} B`
-  if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`
-  return `${(n / 1048576).toFixed(2)} MB`
-}
-function fmtSpeed(bps) {
-  if (!bps) return '—'
-  return bps > 1048576 ? `${(bps / 1048576).toFixed(2)} MB/s` : `${Math.round(bps / 1024)} KB/s`
-}
-
 function exportCsv() {
   const header = '时间,客户端IP,设备SN,设备名称,文件名,类型,文件大小,状态,总耗时(秒),平均速度(B/s)'
   const lines = filtered.value.map((r) =>
     [r.timestamp, r.ip, r.sn, r.device_name, r.filename, r.type, r.filesize, r.status,
      r.elapsed_sec ?? '', r.speed_bps].map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(','))
-  const blob = new Blob(['﻿' + [header, ...lines].join('\r\n')], { type: 'text/csv;charset=utf-8' })
-  const a = document.createElement('a')
-  a.href = URL.createObjectURL(blob)
-  a.download = `ztp_connections_${new Date().toISOString().slice(0, 10)}.csv`
-  a.click()
-  URL.revokeObjectURL(a.href)
+  downloadBlob(
+    '﻿' + [header, ...lines].join('\r\n'),
+    `ztp_connections_${new Date().toISOString().slice(0, 10)}.csv`,
+    'text/csv;charset=utf-8',
+  )
   message.success(`已导出 ${filtered.value.length} 条记录`)
 }
 
@@ -103,74 +105,62 @@ onMounted(load)
         <n-button size="small" quaternary @click="load">刷新</n-button>
       </div>
 
-      <div class="conn-table">
-        <div class="conn-row head">
-          <span>时间</span><span>客户端IP</span><span>设备SN</span><span>设备名称</span>
-          <span>文件名</span><span>类型</span><span>大小</span><span>状态</span><span>耗时</span><span>速度</span>
-        </div>
-        <div v-if="!filtered.length" class="pf-empty">
-          {{ rows.length ? '没有匹配的记录' : '暂无连接记录——设备来 TFTP 拉文件后会显示在这里' }}
-        </div>
-        <div v-for="(r, i) in filtered" :key="i" class="conn-row" :class="{ failed: !r.ok }">
-          <span class="mono faint">{{ r.timestamp ? r.timestamp.slice(5) : '—' }}</span>
-          <span class="mono">{{ r.ip || r.client || '—' }}</span>
-          <span class="mono ellipsis" :title="r.sn">{{ r.sn || '—' }}</span>
-          <span class="ellipsis" :title="r.device_name">{{ r.device_name || '—' }}</span>
-          <span class="mono ellipsis" :title="r.filename">{{ r.filename }}</span>
-          <span>{{ r.type }}</span>
-          <span class="mono">{{ fmtBytes(r.filesize) }}</span>
-          <span :class="{ 'fail-text': !r.ok }">{{ r.status }}</span>
-          <span class="mono faint">{{ r.elapsed_sec != null ? r.elapsed_sec + 's' : '—' }}</span>
-          <span class="mono faint">{{ fmtSpeed(r.speed_bps) }}</span>
-        </div>
-      </div>
+      <DataGrid
+        class="conn-grid"
+        :columns="columns"
+        :rows="filtered"
+        :row-class="(r) => (r.ok ? '' : 'failed')"
+        :empty="rows.length ? '没有匹配的记录' : '暂无连接记录——设备来 TFTP 拉文件后会显示在这里'"
+        min-width="1080px"
+      >
+        <template #cell-timestamp="{ row }">
+          <span class="mono faint">{{ row.timestamp ? row.timestamp.slice(5) : '—' }}</span>
+        </template>
+        <template #cell-ip="{ row }">
+          <span class="mono">{{ row.ip || row.client || '—' }}</span>
+        </template>
+        <template #cell-sn="{ row }">
+          <span class="mono ellipsis" :title="row.sn">{{ row.sn || '—' }}</span>
+        </template>
+        <template #cell-device_name="{ row }">
+          <span class="ellipsis" :title="row.device_name">{{ row.device_name || '—' }}</span>
+        </template>
+        <template #cell-filename="{ row }">
+          <span class="mono ellipsis" :title="row.filename">{{ row.filename }}</span>
+        </template>
+        <template #cell-type="{ row }">{{ row.type }}</template>
+        <template #cell-filesize="{ row }">
+          <span class="mono">{{ fmtBytes(row.filesize, '—') }}</span>
+        </template>
+        <template #cell-status="{ row }">
+          <span :class="{ 'fail-text': !row.ok }">{{ row.status }}</span>
+        </template>
+        <template #cell-elapsed_sec="{ row }">
+          <span class="mono faint">{{ row.elapsed_sec != null ? row.elapsed_sec + 's' : '—' }}</span>
+        </template>
+        <template #cell-speed_bps="{ row }">
+          <span class="mono faint">{{ fmtSpeed(row.speed_bps) }}</span>
+        </template>
+      </DataGrid>
 
       <div class="row small" style="margin-top: 12px">
         <span class="faint">传输日志：</span>
-        <button class="link-btn mono" type="button" :title="logPath" @click="openLog">{{ logPath }}</button>
+        <button class="link-btn mono log-link" type="button" :title="logPath" @click="openLog">{{ logPath }}</button>
       </div>
     </section>
   </div>
 </template>
 
 <style scoped>
-.conn-table {
-  border: 1px solid var(--line-soft);
-  border-radius: 10px;
-  overflow-x: auto;
-}
-.conn-row {
-  display: grid;
-  grid-template-columns: 110px minmax(90px, 1fr) minmax(110px, 1.1fr) minmax(80px, 0.9fr) minmax(140px, 1.6fr) 52px 76px minmax(70px, 0.8fr) 60px 84px;
-  gap: 10px;
-  align-items: center;
-  padding: 7px 12px;
-  border-bottom: 1px dashed var(--line-soft);
-  font-size: 12px;
-  min-width: 1080px;
-}
-.conn-row.head {
-  background: var(--elev-2);
-  color: var(--text-faint);
-  font-size: 11px;
-  border-bottom: 1px solid var(--line);
-}
-.conn-row.failed {
+.conn-grid :deep(.dg-row.failed) {
   background: rgba(255, 107, 107, 0.05);
 }
 .fail-text {
   color: var(--err);
 }
-.link-btn {
-  background: none;
-  border: none;
-  padding: 0;
-  color: var(--brand);
+.log-link {
   font-size: 11.5px;
   text-align: left;
   word-break: break-all;
-}
-.link-btn:hover {
-  text-decoration: underline;
 }
 </style>

@@ -123,11 +123,4 @@ watch(
   line-height: 1.7;
   color: var(--text-dim);
 }
-.link-btn {
-  border: 0;
-  background: transparent;
-  color: var(--brand);
-  font-size: 12px;
-  padding: 0;
-}
 </style>

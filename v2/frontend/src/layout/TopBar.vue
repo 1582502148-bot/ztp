@@ -20,7 +20,8 @@ const message = useMessage()
 const updateOpen = ref(false)
 const logOpen = ref(false)
 
-const version = computed(() => `v${app.info?.version || '1.0.3'}`)
+// 版本以后端 /api/system/info 为准；未取到时不猜版本号，避免界面显示过期版本
+const version = computed(() => `v${app.info?.version || '—'}`)
 const tools = computed(() => [
   { label: `当前版本 ${version.value}`, key: 'version', disabled: true },
   { label: '检查更新', key: 'update' },

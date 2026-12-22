@@ -1,16 +1,18 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { NAlert, NButton, NInput, NSwitch, NTag, useMessage } from 'naive-ui'
+import { NAlert, NButton, NInput, NSwitch, NTag, useDialog, useMessage } from 'naive-ui'
 import Icon from '../components/Icon.vue'
 import MonacoBox from '../components/MonacoBox.vue'
 import { get, post, put } from '../api'
 import { useAppStore } from '../stores/app'
-import { useEventsStore } from '../stores/events'
+import { useEventsTick } from '../composables/useEventsTick'
+import { fmtBytes } from '../utils/format'
 import { buildSwitchTemplate } from '../utils/switchTemplate'
+import { confirmUnsaved } from '../utils/leaveConfirm'
 
 const app = useAppStore()
-const events = useEventsStore()
 const message = useMessage()
+const dialog = useDialog()
 
 const cfg = reactive({ root_dir: '', port: 69, blksize: 1468 })
 const tpl = reactive({ auto_follow: true, pc_ip: '', gateway: '', network: '', mask: '255.255.255.0', bootfile: 'scripts/ztp_script.py', followed_ip: '' })
@@ -69,9 +71,12 @@ async function saveCfg() {
     if (res.ok) {
       cfgDirty.value = false
       await app.refreshOverview()
+      return true
     }
+    return false
   } catch (e) {
     message.error(e.message)
+    return false
   } finally {
     saving.value = false
   }
@@ -125,33 +130,33 @@ async function openRoot() {
   }
 }
 
-function fmtBytes(n) {
-  if (!n) return '0 B'
-  if (n < 1024) return `${n} B`
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
-  return `${(n / 1024 / 1024).toFixed(2)} MB`
-}
 function progress(t) {
   if (!t.filesize) return 0
   return Math.min(100, Math.round((t.sent / t.filesize) * 100))
 }
 
-let timer = null
-watch(
-  () => events.events.length,
-  () => {
-    if (timer) return
-    timer = setTimeout(() => {
-      timer = null
-      loadTransfers()
-    }, 800)
-  },
-)
+function confirmLeave() {
+  if (!cfgDirty.value) return Promise.resolve(true)
+  return confirmUnsaved({
+    dialog,
+    title: 'TFTP 参数有未保存的修改',
+    content: '直接离开会丢掉刚才改动的根目录 / 端口 / 块大小。要保存后再离开吗？',
+    save: () => saveCfg(),
+  })
+}
+
+let removeLeaveGuard = null
+// 只订阅 tftp 桶：传输进度事件合并 500ms 后刷新一次
+useEventsTick('tftp', loadTransfers, { wait: 500 })
 watch(() => app.tick, loadAll)
 
-onMounted(loadAll)
+onMounted(() => {
+  loadAll()
+  removeLeaveGuard = app.addLeaveGuard(confirmLeave)
+})
 onBeforeUnmount(() => {
-  if (timer) clearTimeout(timer)
+  if (removeLeaveGuard) removeLeaveGuard()
+  removeLeaveGuard = null
 })
 </script>
 
@@ -295,17 +300,9 @@ onBeforeUnmount(() => {
   gap: 12px;
   min-width: 0;
 }
-.form-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 8px;
-}
+/* 表单标签比全局默认窄一点，给模板表单留出横向空间 */
 .form-row label {
-  flex: none;
   width: 82px;
-  font-size: 12px;
-  color: var(--text-dim);
 }
 .form-inline {
   display: flex;
