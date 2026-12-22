@@ -600,6 +600,15 @@ try:
     check('S3 缺凭据状态落位', sw2['state'] == '缺凭据', sw2['state'])
     df = http_json(base + '/api/recall/diff?device=SW1')
     check('S3 Diff 数据含左右两侧', df['ok'] is True and 'issued' in df and 'running' in df)
+    check('S3 Diff has_result 未回采为 False', df.get('has_result') is False, df.get('has_result'))
+    # 有存档但运行配置为空：has_result 必须为 True，running 文本语义不变（空串）
+    os.makedirs(os.path.join(tmp, 'recall_outputs'), exist_ok=True)
+    with open(os.path.join(tmp, 'recall_outputs', 'SW1.txt'), 'w', encoding='utf-8') as f:
+        f.write('')
+    df = http_json(base + '/api/recall/diff?device=SW1')
+    check('S3 Diff 空运行配置仍判为已有结果',
+          df.get('has_result') is True and df.get('running') == '', (df.get('has_result'), df.get('running')))
+    os.remove(os.path.join(tmp, 'recall_outputs', 'SW1.txt'))
 
     # ---------------------------------------------------------- S3 自动回采
     au = http_json(base + '/api/recall/auto/status')
