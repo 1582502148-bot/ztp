@@ -1,16 +1,18 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { NAlert, NButton, NInput, NSwitch, NTag, useMessage } from 'naive-ui'
+import { NAlert, NButton, NInput, NSwitch, NTag, useDialog, useMessage } from 'naive-ui'
 import Icon from '../components/Icon.vue'
 import MonacoBox from '../components/MonacoBox.vue'
 import { get, post, put } from '../api'
 import { useAppStore } from '../stores/app'
 import { useEventsStore } from '../stores/events'
 import { buildSwitchTemplate } from '../utils/switchTemplate'
+import { confirmUnsaved } from '../utils/leaveConfirm'
 
 const app = useAppStore()
 const events = useEventsStore()
 const message = useMessage()
+const dialog = useDialog()
 
 const cfg = reactive({ root_dir: '', port: 69, blksize: 1468 })
 const tpl = reactive({ auto_follow: true, pc_ip: '', gateway: '', network: '', mask: '255.255.255.0', bootfile: 'scripts/ztp_script.py', followed_ip: '' })
@@ -69,9 +71,12 @@ async function saveCfg() {
     if (res.ok) {
       cfgDirty.value = false
       await app.refreshOverview()
+      return true
     }
+    return false
   } catch (e) {
     message.error(e.message)
+    return false
   } finally {
     saving.value = false
   }
@@ -136,7 +141,18 @@ function progress(t) {
   return Math.min(100, Math.round((t.sent / t.filesize) * 100))
 }
 
+function confirmLeave() {
+  if (!cfgDirty.value) return Promise.resolve(true)
+  return confirmUnsaved({
+    dialog,
+    title: 'TFTP 参数有未保存的修改',
+    content: '直接离开会丢掉刚才改动的根目录 / 端口 / 块大小。要保存后再离开吗？',
+    save: () => saveCfg(),
+  })
+}
+
 let timer = null
+let removeLeaveGuard = null
 watch(
   () => events.events.length,
   () => {
@@ -149,9 +165,14 @@ watch(
 )
 watch(() => app.tick, loadAll)
 
-onMounted(loadAll)
+onMounted(() => {
+  loadAll()
+  removeLeaveGuard = app.addLeaveGuard(confirmLeave)
+})
 onBeforeUnmount(() => {
   if (timer) clearTimeout(timer)
+  if (removeLeaveGuard) removeLeaveGuard()
+  removeLeaveGuard = null
 })
 </script>
 

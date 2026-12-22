@@ -100,7 +100,7 @@ async function saveDevice(d) {
   }
 }
 
-// 密码框显示值：手输草稿优先；点开小眼睛后显示后端回显的明文；否则显示掩码
+// 密码框显示值：正在输入的草稿优先；点开小眼睛后显示后端回显的明文；否则显示掩码
 function pwdValue(d) {
   const draft = pwdDraft.value[d.device_name]
   if (draft) return draft
@@ -124,7 +124,9 @@ async function togglePwd(d) {
       message.warning(res.message || '读取密码失败')
       return
     }
-    pwdReal.value = { ...pwdReal.value, [name]: res.pwd }
+    // 眼睛的语义是「看已保存的密码」：不清掉草稿的话，草稿会一直盖住回显的明文
+    if (d.has_pwd) pwdDraft.value = { ...pwdDraft.value, [name]: '' }
+    pwdReal.value = { ...pwdReal.value, [name]: res.pwd || '' }
     pwdShown.value = { ...pwdShown.value, [name]: true }
   } catch (e) {
     message.error(e.message)
@@ -181,7 +183,11 @@ async function openDiff(d) {
     message.error(data.message)
     return
   }
-  if (!data.running) {
+  // 新后端返回 has_result 布尔；旧后端没有该字段时按 running 文本 / result 兜底
+  const hasResult = typeof data.has_result === 'boolean'
+    ? data.has_result
+    : !!(data.result || data.running)
+  if (!hasResult) {
     message.warning('还没有该设备的回采结果，请先回采')
     return
   }
@@ -362,8 +368,8 @@ onMounted(() => {
         </n-button>
       </div>
       <DiffBox
-        :original="diffData.issued"
-        :modified="diffData.running"
+        :original="diffData.issued || ''"
+        :modified="diffData.running || ''"
         :dark="app.theme === 'dark'"
         :side-by-side="sideBySide"
         language="comware"

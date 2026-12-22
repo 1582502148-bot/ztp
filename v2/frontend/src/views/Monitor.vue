@@ -18,7 +18,6 @@ const message = useMessage()
 const devices = ref([])
 const connections = ref([])
 const active = ref([])
-const summary = ref({})
 const statusFilter = ref('全部')
 const topTab = ref('devices')
 const levelFilter = ref('')
@@ -70,7 +69,6 @@ async function loadAll() {
     devices.value = data.devices || []
     connections.value = data.connections || []
     active.value = data.active || []
-    summary.value = data.summary || {}
   } catch (e) {
     message.error(`读取监控数据失败：${e.message}`)
   } finally {
