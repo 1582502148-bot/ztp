@@ -183,7 +183,11 @@ async function openDiff(d) {
     message.error(data.message)
     return
   }
-  if (!data.running) {
+  // 新后端返回 has_result 布尔；旧后端没有该字段时按 running 文本 / result 兜底
+  const hasResult = typeof data.has_result === 'boolean'
+    ? data.has_result
+    : !!(data.result || data.running)
+  if (!hasResult) {
     message.warning('还没有该设备的回采结果，请先回采')
     return
   }
@@ -364,8 +368,8 @@ onMounted(() => {
         </n-button>
       </div>
       <DiffBox
-        :original="diffData.issued"
-        :modified="diffData.running"
+        :original="diffData.issued || ''"
+        :modified="diffData.running || ''"
         :dark="app.theme === 'dark'"
         :side-by-side="sideBySide"
         language="comware"

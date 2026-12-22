@@ -139,9 +139,6 @@ export const useAppStore = defineStore('app', {
         /* 后端刚起时可能还没就绪，忽略 */
       }
     },
-    async refreshServices() {
-      this.services = await get('/api/services')
-    },
     async startTftp(port) {
       const r = await post('/api/services/tftp/start', port ? { port } : {})
       await this.refreshOverview()
