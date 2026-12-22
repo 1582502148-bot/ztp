@@ -5,6 +5,7 @@ import MonacoBox from '../components/MonacoBox.vue'
 import { get, post } from '../api'
 import { useAppStore } from '../stores/app'
 import { useEventsStore } from '../stores/events'
+import { useEventsTick } from '../composables/useEventsTick'
 import { fmtTime } from '../utils/format'
 
 const OPS = [
@@ -43,9 +44,10 @@ const running = ref(false)
 const reply = ref('')
 const requestXml = ref('')
 
-// 订阅通知走 WS 实时推送，直接从事件流过滤（与 DHCP 报文流同一机制）
+// 订阅通知走 WS 实时推送，只订阅 netconf 桶（通知刷屏不会影响其他页面）
+useEventsTick('netconf')
 const notifications = computed(() =>
-  events.events
+  events.bucket('netconf')
     .filter((e) => e.topic === 'netconf.notification')
     .slice(-60)
     .reverse()

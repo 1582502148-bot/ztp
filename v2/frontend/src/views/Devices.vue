@@ -4,6 +4,7 @@ import { NButton, NDropdown, NInput, NModal, NSelect, useDialog, useMessage } fr
 import { get, native, post, put } from '../api'
 import MonacoBox from '../components/MonacoBox.vue'
 import { useAppStore } from '../stores/app'
+import { useDirty } from '../composables/useDirty'
 import { confirmUnsaved } from '../utils/leaveConfirm'
 
 const STATUS_TYPE = { 待开局: 'default', 已拉取配置: 'info', 升级中: 'warning', 已下发配置: 'success', 传输失败: 'error' }
@@ -25,10 +26,8 @@ const configDir = ref('')
 const keyword = ref('')
 const statusFilter = ref('')
 const selected = ref(new Set())
-const dirty = ref(false)
 const saving = ref(false)
 const loading = ref(true)
-const savedSnapshot = ref('')
 const pasteOpen = ref(false)
 const pasteText = ref('')
 const pasteModel = ref('')
@@ -82,9 +81,7 @@ const snapshot = () => JSON.stringify(rows.value.map((r) => ({
   device_name: r.device_name, sn: r.sn, model: r.model,
   config_file: r.config_file, version_file: r.version_file, patch_file: r.patch_file,
 })))
-function markDirty() {
-  dirty.value = savedSnapshot.value !== '' && snapshot() !== savedSnapshot.value
-}
+const { dirty, mark: markDirty, reset: resetDirty } = useDirty(snapshot)
 
 async function load() {
   loading.value = true
@@ -95,8 +92,7 @@ async function load() {
     missing.value = data.missing || { config: 0, version: 0 }
     configDir.value = data.config_dir || ''
     selected.value = new Set()
-    savedSnapshot.value = snapshot()
-    dirty.value = false
+    resetDirty()
     serverErrors.value = []
   } catch (e) {
     message.error(`读取设备表失败：${e.message}`)

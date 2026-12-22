@@ -5,12 +5,11 @@ import Icon from '../components/Icon.vue'
 import MonacoBox from '../components/MonacoBox.vue'
 import { get, post, put } from '../api'
 import { useAppStore } from '../stores/app'
-import { useEventsStore } from '../stores/events'
+import { useEventsTick } from '../composables/useEventsTick'
 import { buildSwitchTemplate } from '../utils/switchTemplate'
 import { confirmUnsaved } from '../utils/leaveConfirm'
 
 const app = useAppStore()
-const events = useEventsStore()
 const message = useMessage()
 const dialog = useDialog()
 
@@ -151,18 +150,9 @@ function confirmLeave() {
   })
 }
 
-let timer = null
 let removeLeaveGuard = null
-watch(
-  () => events.events.length,
-  () => {
-    if (timer) return
-    timer = setTimeout(() => {
-      timer = null
-      loadTransfers()
-    }, 800)
-  },
-)
+// 只订阅 tftp 桶：传输进度事件合并 500ms 后刷新一次
+useEventsTick('tftp', loadTransfers, { wait: 500 })
 watch(() => app.tick, loadAll)
 
 onMounted(() => {
@@ -170,7 +160,6 @@ onMounted(() => {
   removeLeaveGuard = app.addLeaveGuard(confirmLeave)
 })
 onBeforeUnmount(() => {
-  if (timer) clearTimeout(timer)
   if (removeLeaveGuard) removeLeaveGuard()
   removeLeaveGuard = null
 })

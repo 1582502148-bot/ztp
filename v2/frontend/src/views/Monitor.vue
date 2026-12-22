@@ -1,10 +1,11 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { NButton, NInput, NSplit, NTag, useMessage } from 'naive-ui'
 import Icon from '../components/Icon.vue'
 import { get, native } from '../api'
 import { useAppStore } from '../stores/app'
 import { useEventsStore } from '../stores/events'
+import { useEventsTick } from '../composables/useEventsTick'
 import { fmtTime } from '../utils/format'
 
 const STATUS_TABS = ['全部', '待开局', '已拉取配置', '升级中', '已下发配置', '传输失败']
@@ -124,17 +125,9 @@ function fmtBytes(n) {
   return `${(n / 1048576).toFixed(2)} MB`
 }
 
-let refreshTimer = null
-watch(
-  () => events.events.length,
-  (n, o) => {
-    if (n === o || refreshTimer) return
-    refreshTimer = setTimeout(() => {
-      refreshTimer = null
-      loadAll()
-    }, 900)
-  },
-)
+// 下发状态只跟 tftp/dhcp 走；日志桶单独订阅，仅用于展示，不触发接口刷新
+useEventsTick(['tftp', 'dhcp'], loadAll, { wait: 500 })
+useEventsTick('log')
 watch(() => app.tick, loadAll)
 watch(logs, async () => {
   if (paused.value) return
@@ -143,9 +136,6 @@ watch(logs, async () => {
 })
 
 onMounted(loadAll)
-onBeforeUnmount(() => {
-  if (refreshTimer) clearTimeout(refreshTimer)
-})
 </script>
 
 <template>

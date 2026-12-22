@@ -1,14 +1,13 @@
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { NButton, NInput, NInputNumber, NModal, NSwitch, NTag, useMessage } from 'naive-ui'
 import DiffBox from '../components/DiffBox.vue'
 import Icon from '../components/Icon.vue'
 import { get, native, post, put } from '../api'
 import { useAppStore } from '../stores/app'
-import { useEventsStore } from '../stores/events'
+import { useEventsTick } from '../composables/useEventsTick'
 
 const app = useAppStore()
-const events = useEventsStore()
 const message = useMessage()
 
 const devices = ref([])
@@ -218,18 +217,11 @@ function diffSummary(d) {
   return `漏刷 ${miss} · 多余 ${extra}`
 }
 
-let refreshTimer = null
-watch(
-  () => events.events.filter((e) => (e.topic || '').startsWith('recall.') || (e.topic || '').startsWith('autorecall.')).length,
-  (n, o) => {
-    if (n === o || refreshTimer) return
-    refreshTimer = setTimeout(() => {
-      refreshTimer = null
-      load()
-      loadAuto()
-    }, 600)
-  },
-)
+// 只订阅回采相关桶：进度事件合并 500ms 后刷新一次
+useEventsTick(['recall', 'autorecall'], () => {
+  load()
+  loadAuto()
+}, { wait: 500 })
 
 onMounted(() => {
   load()

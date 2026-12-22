@@ -5,6 +5,8 @@ import Icon from '../components/Icon.vue'
 import { get, post, put } from '../api'
 import { useAppStore } from '../stores/app'
 import { useEventsStore } from '../stores/events'
+import { useDirty } from '../composables/useDirty'
+import { useEventsTick } from '../composables/useEventsTick'
 import { fmtTime } from '../utils/format'
 import { validateDhcpForm } from '../utils/dhcpValidate'
 import { ipToInt, poolStats } from '../utils/dhcpPool'
@@ -27,7 +29,6 @@ const saving = ref(false)
 const nicBusy = ref(false)
 const tab = ref('leases')
 const now = ref(Date.now())
-const dirty = ref(false)
 const serverWarnings = ref([])
 const paused = ref(false)
 const packetFilter = ref('')
@@ -36,8 +37,8 @@ const frozenPackets = ref([])
 const svc = computed(() => app.dhcp || {})
 const running = computed(() => !!svc.value.running)
 // 用快照对比判定脏状态：初始化/保存成功后对齐快照，避免加载赋值被误判为修改
-const savedSnapshot = ref('')
 const snapshot = () => JSON.stringify(form)
+const { dirty, reset: resetDirty } = useDirty(snapshot)
 const nicOptions = computed(() =>
   nics.value.map((n) => ({ label: `${n.ip} · ${n.name}`, value: n.ip })),
 )
@@ -69,7 +70,7 @@ function normalizePackets(list) {
 const livePackets = computed(() => {
   const seen = new Set()
   const merged = []
-  for (const p of [...serverPackets.value, ...events.events]) {
+  for (const p of [...serverPackets.value, ...events.bucket('dhcp')]) {
     if (!(p.topic || '').startsWith('dhcp.')) continue
     const payload = p.payload || {}
     const key = `${p.ts || 0}|${payload.mac || ''}|${(payload.state || p.topic).toUpperCase()}`
@@ -130,8 +131,7 @@ async function loadAll() {
     sessions.value = data.sessions || []
     serverPackets.value = normalizePackets(data.packets)
     fetchedAt.value = Date.now()
-    savedSnapshot.value = snapshot()
-    dirty.value = false
+    resetDirty()
     serverWarnings.value = []
   } catch (e) {
     message.error(`读取 DHCP 配置失败：${e.message}`)
@@ -167,8 +167,7 @@ async function save() {
     message[res.ok ? 'success' : 'error'](res.message)
     serverWarnings.value = res.warnings || []
     if (res.ok) {
-      savedSnapshot.value = snapshot()
-      dirty.value = false
+      resetDirty()
       await app.refreshOverview()
       return true
     }
@@ -242,27 +241,19 @@ function confirmLeave() {
 
 let tick = null
 let removeLeaveGuard = null
-let refreshTimer = null
-watch(
-  () => events.events.length,
-  (n, o) => {
-    if (n === o || refreshTimer) return
-    refreshTimer = setTimeout(async () => {
-      refreshTimer = null
-      try {
-        const data = await get('/api/dhcp')
-        pool.value = data.pool ? poolStats(data.pool) : pool.value
-        sessions.value = data.sessions || []
-        serverPackets.value = normalizePackets(data.packets)
-        fetchedAt.value = Date.now()
-      } catch (e) { /* 忽略单次刷新失败 */ }
-    }, 700)
-  },
-)
+
+// 只订阅 dhcp 桶：报文/租约变化合并 500ms 后刷新一次，页面不可见时跳过
+async function refreshLive() {
+  try {
+    const data = await get('/api/dhcp')
+    pool.value = data.pool ? poolStats(data.pool) : pool.value
+    sessions.value = data.sessions || []
+    serverPackets.value = normalizePackets(data.packets)
+    fetchedAt.value = Date.now()
+  } catch (e) { /* 忽略单次刷新失败 */ }
+}
+useEventsTick('dhcp', refreshLive, { wait: 500 })
 watch(() => app.tick, loadAll)
-watch(form, () => {
-  dirty.value = savedSnapshot.value !== '' && snapshot() !== savedSnapshot.value
-})
 
 onMounted(() => {
   loadAll()
@@ -274,7 +265,6 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   if (tick) clearInterval(tick)
-  if (refreshTimer) clearTimeout(refreshTimer)
   if (removeLeaveGuard) removeLeaveGuard()
   removeLeaveGuard = null
 })
