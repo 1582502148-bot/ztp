@@ -110,6 +110,13 @@ button {
   min-width: 0;
 }
 
+/* 未保存确认框的三个按钮（对话框挂在 body，样式必须全局） */
+.leave-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 .card {
   background: var(--elev);
   border: 1px solid var(--line);

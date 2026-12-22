@@ -1,9 +1,10 @@
 <script setup>
-import { computed, h, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { NButton, NDropdown, NInput, NModal, NSelect, useDialog, useMessage } from 'naive-ui'
 import { get, native, post, put } from '../api'
 import MonacoBox from '../components/MonacoBox.vue'
 import { useAppStore } from '../stores/app'
+import { confirmUnsaved } from '../utils/leaveConfirm'
 
 const STATUS_TYPE = { 待开局: 'default', 已拉取配置: 'info', 升级中: 'warning', 已下发配置: 'success', 传输失败: 'error' }
 // 状态用纯文字着色（与型号页一致，不用胶囊标签）
@@ -48,6 +49,7 @@ const scanModel = ref('')
 
 let keySeq = 0
 const nextKey = () => `k${++keySeq}`
+let removeLeaveGuard = null
 
 const modelOptions = computed(() => models.value.map((m) => ({ label: m, value: m })))
 const statusOptions = computed(() => [
@@ -67,8 +69,11 @@ const dupNames = computed(() => {
   const seen = new Set()
   const dup = new Set()
   for (const r of rows.value) {
-    if (seen.has(r.device_name)) dup.add(r.device_name)
-    seen.add(r.device_name)
+    // 空名行（刚点「添加设备」还没填）不算重复，否则连点两次就保存不了
+    const name = String(r.device_name || '').trim()
+    if (!name) continue
+    if (seen.has(name)) dup.add(name)
+    seen.add(name)
   }
   return dup
 })
@@ -181,33 +186,11 @@ async function save() {
 // 切走页面时如果设备表有未保存改动，问一句再走（否则新加的设备会直接丢）
 function confirmLeave() {
   if (!dirty.value) return Promise.resolve(true)
-  return new Promise((resolve) => {
-    let settled = false
-    const finish = (ok) => {
-      if (settled) return
-      settled = true
-      dlg.destroy()
-      resolve(ok)
-    }
-    const dlg = dialog.warning({
-      title: '设备表有未保存的修改',
-      content: '直接离开会丢掉刚才添加或修改的设备。要保存后再离开吗？',
-      maskClosable: false,
-      closeOnEsc: false,
-      action: () => h('div', { class: 'leave-actions' }, [
-        h(NButton, { size: 'small', quaternary: true, onClick: () => finish(false) }, () => '取消'),
-        h(NButton, { size: 'small', secondary: true, onClick: () => finish(true) }, () => '不保存，直接离开'),
-        h(NButton, {
-          size: 'small',
-          type: 'primary',
-          loading: saving.value,
-          onClick: async () => {
-            if (await save()) finish(true)
-          },
-        }, () => '保存并离开'),
-      ]),
-      onClose: () => finish(false),
-    })
+  return confirmUnsaved({
+    dialog,
+    title: '设备表有未保存的修改',
+    content: '直接离开会丢掉刚才添加或修改的设备。要保存后再离开吗？',
+    save: () => save(),
   })
 }
 
@@ -371,9 +354,12 @@ async function saveConfig(value) {
 
 onMounted(async () => {
   await load()
-  app.setLeaveGuard(confirmLeave)
+  removeLeaveGuard = app.addLeaveGuard(confirmLeave)
 })
-onBeforeUnmount(() => app.clearLeaveGuard())
+onBeforeUnmount(() => {
+  if (removeLeaveGuard) removeLeaveGuard()
+  removeLeaveGuard = null
+})
 </script>
 
 <template>
@@ -575,11 +561,6 @@ onBeforeUnmount(() => app.clearLeaveGuard())
 .ops-cell {
   display: flex;
   gap: 10px;
-}
-.leave-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
 }
 /* 状态与缺失提示都用纯文字着色（型号页不用胶囊标签） */
 .status-text {

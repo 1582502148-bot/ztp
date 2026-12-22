@@ -1,16 +1,19 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { NAlert, NButton, NCheckbox, NInput, NInputNumber, NSelect, NTag, useMessage } from 'naive-ui'
+import { NAlert, NButton, NCheckbox, NInput, NInputNumber, NSelect, NTag, useDialog, useMessage } from 'naive-ui'
 import Icon from '../components/Icon.vue'
 import { get, post, put } from '../api'
 import { useAppStore } from '../stores/app'
 import { useEventsStore } from '../stores/events'
 import { fmtTime } from '../utils/format'
 import { validateDhcpForm } from '../utils/dhcpValidate'
+import { ipToInt, poolStats } from '../utils/dhcpPool'
+import { confirmUnsaved } from '../utils/leaveConfirm'
 
 const app = useAppStore()
 const events = useEventsStore()
 const message = useMessage()
+const dialog = useDialog()
 
 const form = reactive({
   server_ip: '', pool_start: '', pool_end: '', subnet: '255.255.255.0',
@@ -40,28 +43,42 @@ const nicOptions = computed(() =>
 )
 
 // 地址池水位按表单里的起止地址实时算：改完立刻能看到空闲数，不用等保存/刷新
-function ipToInt(ip) {
-  const parts = String(ip || '').trim().split('.')
-  if (parts.length !== 4) return null
-  if (!parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) >= 0 && Number(p) <= 255)) return null
-  return parts.reduce((acc, p) => acc * 256 + Number(p), 0)
-}
 const poolView = computed(() => {
   const start = ipToInt(form.pool_start)
   const end = ipToInt(form.pool_end)
   if (start === null || end === null || end < start) return pool.value
-  const size = end - start + 1
-  const used = Math.min(pool.value.used || 0, size)
-  const offered = Math.min(pool.value.offered || 0, size)
-  const free = Math.max(0, size - used - offered)
-  return { size, used, offered, free, usage: size ? Math.round((used / size) * 1000) / 10 : 0 }
+  return poolStats({ size: end - start + 1, used: pool.value.used, offered: pool.value.offered })
 })
 const local = computed(() => validateDhcpForm(form))
 const errors = computed(() => local.value.errors)
 const warnings = computed(() => [...local.value.warnings, ...serverWarnings.value])
-const livePackets = computed(() =>
-  events.events.filter((e) => (e.topic || '').startsWith('dhcp.')).slice(-100).reverse(),
-)
+
+// 后端返回的报文回放（刷新页面后仍有历史），与 WS 增量去重后合并
+const serverPackets = ref([])
+function normalizePackets(list) {
+  return (list || []).map((p) => {
+    if (p && p.payload) return p
+    const state = String((p && p.state) || '').toUpperCase()
+    return {
+      ts: (p && p.ts) || 0,
+      topic: (p && p.topic) || `dhcp.${state.toLowerCase()}`,
+      payload: { mac: (p && p.mac) || '', ip: (p && p.ip) || '', state },
+    }
+  })
+}
+const livePackets = computed(() => {
+  const seen = new Set()
+  const merged = []
+  for (const p of [...serverPackets.value, ...events.events]) {
+    if (!(p.topic || '').startsWith('dhcp.')) continue
+    const payload = p.payload || {}
+    const key = `${p.ts || 0}|${payload.mac || ''}|${(payload.state || p.topic).toUpperCase()}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    merged.push(p)
+  }
+  return merged.sort((a, b) => (b.ts || 0) - (a.ts || 0)).slice(0, 100)
+})
 const packets = computed(() => {
   const src = paused.value ? frozenPackets.value : livePackets.value
   if (!packetFilter.value) return src
@@ -109,8 +126,9 @@ async function loadAll() {
       tftp: data.dhcp.tftp_server || '',
       bootfile: data.dhcp.bootfile || 'scripts/ztp_script.py',
     })
-    pool.value = data.pool || pool.value
+    pool.value = data.pool ? poolStats(data.pool) : pool.value
     sessions.value = data.sessions || []
+    serverPackets.value = normalizePackets(data.packets)
     fetchedAt.value = Date.now()
     savedSnapshot.value = snapshot()
     dirty.value = false
@@ -137,7 +155,7 @@ async function loadNics() {
 async function save() {
   if (errors.value.length) {
     message.error(errors.value[0])
-    return
+    return false
   }
   saving.value = true
   try {
@@ -152,9 +170,12 @@ async function save() {
       savedSnapshot.value = snapshot()
       dirty.value = false
       await app.refreshOverview()
+      return true
     }
+    return false
   } catch (e) {
     message.error(e.message)
+    return false
   } finally {
     saving.value = false
   }
@@ -203,12 +224,24 @@ async function clearSessions() {
     const res = await post('/api/dhcp/clear')
     message.success(res.message)
     sessions.value = []
+    serverPackets.value = []
   } catch (e) {
     message.error(e.message)
   }
 }
 
+function confirmLeave() {
+  if (!dirty.value) return Promise.resolve(true)
+  return confirmUnsaved({
+    dialog,
+    title: 'DHCP 配置有未保存的修改',
+    content: '直接离开会丢掉刚才改动的地址池 / option66 等参数。要保存后再离开吗？',
+    save: () => save(),
+  })
+}
+
 let tick = null
+let removeLeaveGuard = null
 let refreshTimer = null
 watch(
   () => events.events.length,
@@ -218,8 +251,9 @@ watch(
       refreshTimer = null
       try {
         const data = await get('/api/dhcp')
-        pool.value = data.pool || pool.value
+        pool.value = data.pool ? poolStats(data.pool) : pool.value
         sessions.value = data.sessions || []
+        serverPackets.value = normalizePackets(data.packets)
         fetchedAt.value = Date.now()
       } catch (e) { /* 忽略单次刷新失败 */ }
     }, 700)
@@ -236,10 +270,13 @@ onMounted(() => {
   tick = setInterval(() => {
     now.value = Date.now()
   }, 1000)
+  removeLeaveGuard = app.addLeaveGuard(confirmLeave)
 })
 onBeforeUnmount(() => {
   if (tick) clearInterval(tick)
   if (refreshTimer) clearTimeout(refreshTimer)
+  if (removeLeaveGuard) removeLeaveGuard()
+  removeLeaveGuard = null
 })
 </script>
 
