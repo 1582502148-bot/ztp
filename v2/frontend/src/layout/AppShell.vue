@@ -1,17 +1,17 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted } from 'vue'
 import SideBar from './SideBar.vue'
 import TopBar from './TopBar.vue'
-import GuideDialog from '../components/GuideDialog.vue'
+import GuidePanel from '../components/GuidePanel.vue'
 import { findRoute } from '../router'
-import { hasSeenGuide } from '../data/guide'
 import { useAppStore } from '../stores/app'
 import { useEventsStore } from '../stores/events'
+import { useGuideStore } from '../stores/guide'
 
 const app = useAppStore()
 const events = useEventsStore()
+const guide = useGuideStore()
 const current = computed(() => findRoute(app.route))
-const guideOpen = ref(false)
 // 独立窗口（?popout=1）只显示页面本身：没有侧边栏和顶栏，真正的全宽视图
 const popout = new URLSearchParams(location.search).has('popout')
 
@@ -20,10 +20,10 @@ onMounted(() => {
   events.connect()
   app.refreshOverview().catch(() => {})
   app.refreshInfo()
-  // 等首屏与 /api/system/info 落地后再弹，避免弹窗和首屏渲染抢焦点
+  // 等首屏与 /api/system/info 落地后再弹，避免浮窗和首屏渲染抢焦点
   if (!popout) {
     setTimeout(() => {
-      if (!hasSeenGuide()) guideOpen.value = true
+      if (!guide.seen) guide.expand(0)
     }, 800)
   }
 })
@@ -38,6 +38,6 @@ onMounted(() => {
         <component :is="current.component" />
       </div>
     </div>
-    <GuideDialog v-if="!popout" v-model:show="guideOpen" />
+    <GuidePanel v-if="!popout" />
   </div>
 </template>

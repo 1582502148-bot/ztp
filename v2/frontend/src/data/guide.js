@@ -1,6 +1,7 @@
 // 新手使用指引：按真实部署业务流程排的 7 步，弹窗与工作台卡片共用这一份数据
 // route 必须是 router.js 里真实存在的 path（由 guide.test.js 校验）
 export const GUIDE_STORAGE_KEY = 'ztp.guide.seen'
+// 当前看到第几步（0 基）；进度状态由 stores/guide.js 统一读写
 export const GUIDE_STEP_KEY = 'ztp.guide.step'
 
 export const guideSteps = [
@@ -85,17 +86,4 @@ export function hasSeenGuide() {
 
 export function markGuideSeen() {
   localStorage.setItem(GUIDE_STORAGE_KEY, '1')
-}
-
-// 只记「走到第几步」，不做严格业务校验：严格校验要读各页状态，容易误判反而误导新人
-export function readDoneCount() {
-  const n = Number(localStorage.getItem(GUIDE_STEP_KEY))
-  if (!Number.isInteger(n) || n < 0) return 0
-  return Math.min(n, guideSteps.length)
-}
-
-export function writeDoneCount(n) {
-  const next = Math.max(readDoneCount(), Math.min(Math.max(n, 0), guideSteps.length))
-  localStorage.setItem(GUIDE_STEP_KEY, String(next))
-  return next
 }

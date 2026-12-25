@@ -1,42 +1,28 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
 import { NButton } from 'naive-ui'
-import GuideDialog from '../../components/GuideDialog.vue'
-import { guideSteps, hasSeenGuide, readDoneCount } from '../../data/guide'
+import { useGuideStore } from '../../stores/guide'
 
-const open = ref(false)
-const seen = ref(true)
-const done = ref(0)
-const total = guideSteps.length
-const pct = computed(() => Math.round((done.value / total) * 100))
-
-// 弹窗里点过「下一步」或「去这个页面」都会写进度，关窗后重新读一次即可
-function refresh() {
-  seen.value = hasSeenGuide()
-  done.value = readDoneCount()
-}
-onMounted(refresh)
+const guide = useGuideStore()
 </script>
 
 <template>
   <div class="card guide-card">
     <div class="card-head">
       <span class="card-title">新手入门</span>
-      <span class="faint small">按 {{ total }} 步走完就能开局</span>
+      <span class="faint small">按 {{ guide.total }} 步走完就能开局</span>
       <div class="grow" />
-      <span class="faint small mono">已完成 {{ done }}/{{ total }}</span>
-      <n-button size="small" type="primary" secondary @click="open = true">查看指引</n-button>
+      <span class="faint small mono">已完成 {{ guide.done }}/{{ guide.total }}</span>
+      <n-button size="small" type="primary" secondary @click="guide.expand()">查看指引</n-button>
     </div>
-    <div class="gc-bar"><span :style="{ width: `${pct}%` }" /></div>
+    <div class="gc-bar"><span :style="{ width: `${guide.pct}%` }" /></div>
     <div class="gc-note small faint">
-      <template v-if="!seen">
+      <template v-if="!guide.seen">
         首次使用建议先看一遍：启动服务 → 放文件 → 建设备 → 配型号 → 预检 → 下发 → 回采。
       </template>
       <template v-else>
-        忘了某一步怎么做？打开指引随时回看，每一步都能「去这个页面」直达。
+        忘了某一步怎么做？点开指引随时回看，浮窗会一直留在右下角。
       </template>
     </div>
-    <GuideDialog v-model:show="open" @update:show="refresh" />
   </div>
 </template>
 
