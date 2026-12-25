@@ -5,6 +5,7 @@ import Icon from '../components/Icon.vue'
 import ServicePill from '../components/ServicePill.vue'
 import UpdateDialog from '../components/UpdateDialog.vue'
 import ChangelogDialog from '../components/ChangelogDialog.vue'
+import GuideDialog from '../components/GuideDialog.vue'
 import { useAppStore } from '../stores/app'
 import { useEventsStore } from '../stores/events'
 import { post } from '../api'
@@ -19,6 +20,7 @@ const events = useEventsStore()
 const message = useMessage()
 const updateOpen = ref(false)
 const logOpen = ref(false)
+const guideOpen = ref(false)
 
 // 版本以后端 /api/system/info 为准；未取到时不猜版本号，避免界面显示过期版本
 const version = computed(() => `v${app.info?.version || '—'}`)
@@ -26,6 +28,7 @@ const tools = computed(() => [
   { label: `当前版本 ${version.value}`, key: 'version', disabled: true },
   { label: '检查更新', key: 'update' },
   { label: '更新日志', key: 'changelog' },
+  { label: '新手引导', key: 'guide' },
   { type: 'divider', key: 'd0' },
   { label: app.dark ? '切换浅色主题' : '切换深色主题', key: 'theme' },
   { label: '打开 configuration 目录', key: 'open:config_dir' },
@@ -58,6 +61,10 @@ async function onSelect(key) {
   }
   if (key === 'changelog') {
     logOpen.value = true
+    return
+  }
+  if (key === 'guide') {
+    guideOpen.value = true
     return
   }
   if (key === 'recheck') {
@@ -107,4 +114,5 @@ async function onSelect(key) {
   </header>
   <UpdateDialog v-model:show="updateOpen" />
   <ChangelogDialog v-model:show="logOpen" />
+  <GuideDialog v-model:show="guideOpen" />
 </template>

@@ -5,6 +5,7 @@ import { get, post } from '../api'
 import { useAppStore } from '../stores/app'
 import { useEventsTick } from '../composables/useEventsTick'
 import KpiGrid from './dashboard/KpiGrid.vue'
+import GuideCard from './dashboard/GuideCard.vue'
 import NicCard from './dashboard/NicCard.vue'
 import PreflightCard from './dashboard/PreflightCard.vue'
 import StreamCard from './dashboard/StreamCard.vue'
@@ -124,6 +125,7 @@ onMounted(refreshAll)
 <template>
   <div class="page dash-page">
     <KpiGrid :overview="ov" />
+    <GuideCard />
     <PreflightCard
       :items="preflight"
       :busy="preflightBusy"
