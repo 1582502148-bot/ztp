@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { NButton, NInput, NInputNumber, NModal, NSwitch, NTag, useMessage } from 'naive-ui'
+import { NButton, NInput, NInputNumber, NModal, NSelect, NSwitch, NTag, useMessage } from 'naive-ui'
 import DataGrid from '../components/DataGrid.vue'
 import DiffBox from '../components/DiffBox.vue'
 import Icon from '../components/Icon.vue'
@@ -26,6 +26,15 @@ const commands = ref(['dis cur', 'dis version', 'dis dev man', 'dis ll ne l'])
 const totalTimeout = ref(120)
 const readTimeout = ref(8)
 const concurrency = ref(10)
+// 管理 IP 的「优先接口」：从下发配置解析到多个三层口地址时，按这个倾向挑一个
+const ipPrefer = ref('auto')
+const IP_PREFER_OPTIONS = [
+  { label: '自动（管理口 > Vlan-interface1 > loopback > 其他）', value: 'auto' },
+  { label: '优先 MGT 管理口（M-GE / M-Gigabit / OOB）', value: 'mgt' },
+  { label: '优先 Vlan-interface1', value: 'vlan1' },
+  { label: '优先 LoopBack', value: 'loopback' },
+  { label: '优先其他 Vlan-interface', value: 'vlan' },
+]
 const running = ref(false)
 const outDir = ref('')
 const selected = ref(new Set())
@@ -70,6 +79,7 @@ async function load() {
     totalTimeout.value = data.total_timeout || 120
     readTimeout.value = data.read_timeout || 8
     concurrency.value = data.concurrency || 10
+    ipPrefer.value = data.ip_prefer || 'auto'
     running.value = !!data.running
     outDir.value = data.out_dir || ''
   } catch (e) {
@@ -81,6 +91,7 @@ async function saveSettings() {
   const res = await put('/api/recall/settings', {
     commands: cmdText.value.split('\n').map((s) => s.trim()).filter(Boolean),
     total_timeout: totalTimeout.value, read_timeout: readTimeout.value, concurrency: concurrency.value,
+    ip_prefer: ipPrefer.value,
   })
   message[res.ok ? 'success' : 'error'](res.message)
   return res
@@ -138,22 +149,27 @@ async function extractCreds(d) {
   if (res.ok) await load()
 }
 
-// 批量：把下发的配置文件里能解析出的账号/密码一次填到所有设备
+// 批量：把下发的配置文件里能解析出的账号/密码/管理IP 一次填到所有设备
 async function extractAll() {
   if (!devices.value.length) {
     message.warning('设备表为空')
     return
   }
+  await saveSettings()
   extracting.value = true
   let ok = 0
+  let ip = 0
   try {
     for (const d of devices.value) {
       try {
         const res = await post('/api/recall/extract', { device: d.device_name })
-        if (res.ok) ok += 1
+        if (res.ok) {
+          ok += 1
+          if (res.updated && res.updated.ip) ip += 1
+        }
       } catch (e) { /* 单台失败继续下一台 */ }
     }
-    message[ok ? 'success' : 'warning'](`已从下发配置提取 ${ok}/${devices.value.length} 台设备的凭据`)
+    message[ok ? 'success' : 'warning'](`已从下发配置提取 ${ok}/${devices.value.length} 台的凭据，其中 ${ip} 台带管理IP`)
   } finally {
     extracting.value = false
     await load()
@@ -236,7 +252,7 @@ onMounted(() => {
         </span>
         <div class="grow" />
         <n-button size="tiny" secondary :loading="extracting" @click="extractAll">
-          <Icon name="download" :size="13" style="margin-right: 4px" />从下发配置提取凭据
+          <Icon name="download" :size="13" style="margin-right: 4px" />从下发配置提取凭据与管理IP
         </n-button>
         <button class="link-btn" type="button" @click="cfgOpen = !cfgOpen">
           {{ cfgOpen ? '收起设置' : '展开设置' }}
@@ -261,6 +277,10 @@ onMounted(() => {
             <div class="cfg-field">
               <label>并发数</label>
               <n-input-number v-model:value="concurrency" size="small" :min="1" :max="50" />
+            </div>
+            <div class="cfg-field cfg-wide">
+              <label>管理IP 优先接口（提取时从下发配置的多个三层口里挑一个）</label>
+              <n-select v-model:value="ipPrefer" size="small" :options="IP_PREFER_OPTIONS" />
             </div>
             <div class="cfg-field cfg-wide">
               <label>输出目录</label>
@@ -334,7 +354,7 @@ onMounted(() => {
         </template>
         <template #cell-ops="{ row }">
           <span class="ops">
-            <button class="link-btn" type="button" title="从下发配置提取 SSH 凭据" @click="extractCreds(row)">提取</button>
+            <button class="link-btn" type="button" title="从下发配置提取 SSH 凭据与管理IP" @click="extractCreds(row)">提取</button>
             <button class="link-btn" type="button" @click="openDiff(row)">Diff</button>
           </span>
         </template>

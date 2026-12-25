@@ -22,6 +22,12 @@ import ztp_recall
 
 DEFAULT_COMMANDS = ['dis cur', 'dis version', 'dis dev man', 'dis ll ne l']
 
+# 管理 IP 的「优先接口」（全局设置，存 recall_config.json）。
+# auto = 按 v1 默认倾向：管理口 > Vlan-interface1 > loopback > 其他 Vlan-interface > 其他三层口；
+# 其余取值表示「先试这一类，配置里没有这一类再回退到 auto 顺序」。
+IP_PREFER_MODES = ('auto', 'mgt', 'vlan1', 'loopback', 'vlan')
+IP_PREFER_TIER = {'mgt': 0, 'vlan1': 1, 'loopback': 2, 'vlan': 3}
+
 
 class RecallManager(object):
     def __init__(self, state):
@@ -43,7 +49,7 @@ class RecallManager(object):
     # ------------------------------------------------------------------ 配置
     def load(self):
         cfg = {'ips': {}, 'commands': list(DEFAULT_COMMANDS), 'total_timeout': 120,
-               'read_timeout': 8, 'concurrency': 10, 'creds': {}}
+               'read_timeout': 8, 'concurrency': 10, 'creds': {}, 'ip_prefer': 'auto'}
         try:
             if os.path.isfile(self.path):
                 with open(self.path, 'r', encoding='utf-8') as f:
@@ -57,6 +63,8 @@ class RecallManager(object):
                     cfg['read_timeout'] = int(d.get('read_timeout') or 8)
                     cfg['concurrency'] = max(1, min(int(d.get('concurrency') or 10), 50))
                     cfg['creds'] = d.get('creds') or {}
+                    prefer = d.get('ip_prefer')
+                    cfg['ip_prefer'] = prefer if prefer in IP_PREFER_MODES else 'auto'
         except Exception:
             pass
         return cfg
@@ -92,6 +100,7 @@ class RecallManager(object):
             'total_timeout': cfg['total_timeout'],
             'read_timeout': cfg['read_timeout'],
             'concurrency': cfg['concurrency'],
+            'ip_prefer': cfg['ip_prefer'],
             'devices': devices,
             'running': self.running,
             'out_dir': self.out_dir,
@@ -108,6 +117,11 @@ class RecallManager(object):
                     cfg[key] = max(lo, min(int(data[key]), hi))
                 except Exception:
                     return {'ok': False, 'message': '%s 必须是整数' % key}
+        if 'ip_prefer' in data:
+            prefer = data.get('ip_prefer')
+            if prefer not in IP_PREFER_MODES:
+                return {'ok': False, 'message': '优先接口取值非法：%s' % prefer}
+            cfg['ip_prefer'] = prefer
         self.save(cfg)
         return {'ok': True, 'message': '回采参数已保存'}
 
@@ -185,8 +199,50 @@ class RecallManager(object):
         hits.sort(key=lambda h: (h[0], -cands.index(h[1])), reverse=True)
         return hits[0][1]
 
+    @staticmethod
+    def _iface_tier(iface):
+        """接口的「管理口倾向」分级，数字越小越像专用管理口（与 v1 同口径，但 Vlan-interface1 精确匹配）。"""
+        s = (iface or '').strip().lower()
+        if 'm-ge' in s or 'm-gigabit' in s or s.startswith('oob'):
+            return 0
+        if s in ('vlan-interface1', 'vlan-interface 1'):
+            return 1
+        if s.startswith('loopback'):
+            return 2
+        if s.startswith('vlan-interface'):
+            return 3
+        return 4
+
+    def _pick_ip(self, cands, prefer):
+        """按全局「优先接口」从候选里挑一个；该类不存在时回退到默认管理口倾向。
+
+        cands: [{'iface': 'Vlan-interface1', 'ip': '10.1.1.2'}, ...]
+        prefer: auto / mgt / vlan1 / loopback / vlan
+        """
+        if not cands:
+            return None
+        tier = IP_PREFER_TIER.get(prefer)
+        if tier is not None:
+            hit = [c for c in cands if self._iface_tier(c['iface']) == tier]
+            if hit:
+                return hit[0]
+        return min(cands, key=lambda c: self._iface_tier(c['iface']))
+
+    def _ip_candidates(self, path):
+        """读下发 .cfg，解析出所有带静态 IP 的三层口（复用 ztp_recall.extract_config_access）。"""
+        try:
+            with open(path, 'r', encoding='utf-8', errors='ignore') as f:
+                info = ztp_recall.extract_config_access(f.read())
+            return [{'iface': c[0], 'ip': c[1]} for c in (info.get('ip_candidates') or [])]
+        except Exception:
+            return []
+
     def extract_creds(self, name):
-        """从下发配置里提取 SSH 凭据（v1 的「从下发配置提取」按钮）。"""
+        """从下发配置里提取 SSH 凭据 + 管理 IP（v1「从下发配置提取」按钮的等价实现）。
+
+        管理 IP 取自 .cfg 里各三层口的静态地址，按 global 设置 ip_prefer 挑一个：
+        已填过的 IP 会被本轮解析结果更新（点「提取」即视为按配置刷新），消息里注明原值。
+        """
         if name not in self.state.devices:
             return {'ok': False, 'message': '设备不存在'}
         dev = self.state.devices[name]
@@ -197,6 +253,7 @@ class RecallManager(object):
             user, pwd = ztp_recall.extract_ssh_creds_from_cfg(path)
         except Exception as e:
             return {'ok': False, 'message': '提取失败：%s' % e}
+        cands = self._ip_candidates(path)
         cfg = self.load()
         updated = {}
         if user or pwd:
@@ -207,10 +264,28 @@ class RecallManager(object):
             if pwd:
                 cred['pwd'] = pwd
                 updated['pwd'] = True
+        picked = self._pick_ip(cands, cfg.get('ip_prefer') or 'auto')
+        ip_note = ''
+        if picked:
+            old = (cfg['ips'].get(name) or '').strip()
+            cfg['ips'][name] = picked['ip']
+            updated['ip'] = picked['ip']
+            ip_note = '（%s %s）' % (picked['iface'], picked['ip'])
+            if old and old != picked['ip']:
+                ip_note += '，原值 %s 已更新' % old
         self.save(cfg)
         if not updated:
-            return {'ok': False, 'message': '配置里没提取到明文 SSH 凭据（hash/cipher 不可逆，需手工填写）'}
-        return {'ok': True, 'message': '已提取：%s' % '、'.join(updated.keys()), 'updated': updated}
+            return {'ok': False, 'candidates': cands,
+                    'message': '配置里没提取到明文 SSH 凭据，也没有三层口静态 IP（密文不可逆 / 未配管理口地址，需手工填写）'}
+        parts = []
+        if 'user' in updated:
+            parts.append('账号')
+        if 'pwd' in updated:
+            parts.append('密码')
+        if 'ip' in updated:
+            parts.append('管理IP' + ip_note)
+        return {'ok': True, 'message': '已提取：%s' % '、'.join(parts),
+                'updated': updated, 'candidates': cands}
 
     # ------------------------------------------------------------------ 回采
     def _set_state(self, name, state, **kw):
