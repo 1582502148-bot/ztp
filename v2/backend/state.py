@@ -289,11 +289,21 @@ class AppState(object):
 
     @property
     def devices(self):
-        return self.config.get('devices') or {}
+        # 必须返回 config 里的同一个 dict：空表时 {} 是假值，用 `or {}` 会返回新对象，
+        # 调用方写入后会丢（批量添加完 save() 存的仍是空表）
+        d = self.config.get('devices')
+        if not isinstance(d, dict):
+            d = {}
+            self.config['devices'] = d
+        return d
 
     @property
     def models(self):
-        return self.config.get('device_models') or {}
+        m = self.config.get('device_models')
+        if not isinstance(m, dict):
+            m = {}
+            self.config['device_models'] = m
+        return m
 
     def apply_services(self):
         """把配置投影到服务实例（不启动任何东西）。"""
